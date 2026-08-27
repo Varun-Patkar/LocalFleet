@@ -1,0 +1,13 @@
+{
+  "name": "@localfleet/server",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": { "dev": "tsx watch src/index.ts", "start": "tsx src/index.ts" },
+  "dependencies": {
+    "@localfleet/shared": "workspace:*",
+    "fastify": "^5.0.0",
+    "better-sqlite3": "^11.3.0"
+  },
+  "devDependencies": { "@types/better-sqlite3": "^7.6.0" }
+}
