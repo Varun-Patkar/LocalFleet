@@ -8,6 +8,8 @@
     "skipLibCheck": true,
     "declaration": true,
     "composite": true,
+    "emitDeclarationOnly": true,
+    "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true
   }
 }
