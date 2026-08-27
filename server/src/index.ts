@@ -1,0 +1,28 @@
+import { buildApp } from "./app.ts";
+import { openStore } from "./store.ts";
+import { EventBus } from "./harness/bus.ts";
+import { Registry } from "./harness/registry.ts";
+import { fakeDriver } from "./drivers/fake.ts";
+import { DATA_DIR, HARNESS_PORT } from "./config.ts";
+
+const store = openStore(DATA_DIR);
+const bus = new EventBus();
+const registry = new Registry(bus);
+
+registry.register(fakeDriver);
+
+// --- Additional drivers registered in later tasks ---
+// registry.register(lmstudioDriver); // Task 8
+// registry.register(ghcpDriver);     // Task 12
+
+const app = buildApp({ store, registry, bus });
+
+app
+  .listen({ port: HARNESS_PORT, host: "127.0.0.1" })
+  .then((address) => {
+    app.log.info(`localfleet harness listening on ${address}`);
+  })
+  .catch((err) => {
+    app.log.error(err);
+    process.exit(1);
+  });

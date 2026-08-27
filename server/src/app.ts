@@ -1,0 +1,68 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import type { RuntimeEvent } from "@localfleet/shared";
+import type { Store } from "./store.ts";
+import type { Registry } from "./harness/registry.ts";
+import type { EventBus } from "./harness/bus.ts";
+
+export interface AppDeps {
+  store: Store;
+  registry: Registry;
+  bus: EventBus;
+}
+
+export function buildApp(deps: AppDeps): FastifyInstance {
+  const { store, registry, bus } = deps;
+  const app = Fastify();
+
+  // Persist every runtime event to its thread transcript exactly once.
+  bus.subscribe((e) => store.appendEvent(e.threadId, e));
+
+  app.get("/health", async () => ({ ok: true }));
+
+  app.get("/bots", async () => store.listBots());
+
+  app.post<{ Body: { name: string; engine: string; model?: string; system?: string } }>(
+    "/bots",
+    async (req) => {
+      const { name, engine, model, system } = req.body;
+      return store.createBot({ name, engine, model, system });
+    },
+  );
+
+  app.post<{ Params: { botId: string }; Body: { text: string } }>(
+    "/threads/:botId/turns",
+    async (req, reply) => {
+      const botId = req.params.botId;
+      const bot = store.getBot(botId);
+      if (!bot) return reply.code(404).send({ error: "bot not found" });
+      const instance = await registry.ensureInstance(bot.engine, botId);
+      const result = await instance.adapter.sendTurn({
+        threadId: botId,
+        text: req.body.text,
+        system: bot.system,
+        model: bot.model,
+      });
+      return { turnId: result.turnId };
+    },
+  );
+
+  app.get<{ Params: { botId: string } }>("/threads/:botId", async (req) =>
+    store.readThread(req.params.botId),
+  );
+
+  app.get("/events", (req, reply) => {
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    const unsubscribe = bus.subscribe((e: RuntimeEvent) => {
+      reply.raw.write(`data: ${JSON.stringify(e)}\n\n`);
+    });
+    req.raw.on("close", () => {
+      unsubscribe();
+    });
+  });
+
+  return app;
+}
