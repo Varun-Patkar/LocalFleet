@@ -101,4 +101,10 @@ export class ContainerManager {
   list(): string[] {
     return [...this.instances.keys()];
   }
+
+  /** Info for an already-running container, or undefined if not started.
+   * Never triggers Docker — the turn path uses this to gate computer-use. */
+  get(botId: string): ContainerInfo | undefined {
+    return this.instances.get(botId);
+  }
 }

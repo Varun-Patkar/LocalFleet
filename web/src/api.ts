@@ -65,3 +65,22 @@ export async function respondToRequest(
     ),
   );
 }
+
+export async function startComputer(botId: string): Promise<{ viewerUrl: string }> {
+  return json<{ viewerUrl: string }>(
+    await fetch(`/bots/${encodeURIComponent(botId)}/computer`, { method: "POST" }),
+  );
+}
+
+export async function setControl(
+  botId: string,
+  driver: "user" | "bot",
+): Promise<{ driver: "user" | "bot" }> {
+  return json<{ driver: "user" | "bot" }>(
+    await fetch(`/bots/${encodeURIComponent(botId)}/computer/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ driver }),
+    }),
+  );
+}

@@ -3,15 +3,18 @@ import type { RuntimeEvent } from "@localfleet/shared";
 import type { Store } from "./store.ts";
 import type { Registry } from "./harness/registry.ts";
 import type { EventBus } from "./harness/bus.ts";
+import type { ContainerManager } from "./container/manager.ts";
+import { setControl, type ControlDriver } from "./container/control.ts";
 
 export interface AppDeps {
   store: Store;
   registry: Registry;
   bus: EventBus;
+  containers?: ContainerManager;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const { store, registry, bus } = deps;
+  const { store, registry, bus, containers } = deps;
   const app = Fastify();
 
   // Persist every runtime event to its thread transcript exactly once.
@@ -43,6 +46,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         model: bot.model,
       });
       return { turnId: result.turnId };
+    },
+  );
+
+  app.post<{ Params: { botId: string } }>("/bots/:botId/computer", async (req, reply) => {
+    if (!containers) return reply.code(500).send({ error: "containers unavailable" });
+    const info = await containers.ensureFor(req.params.botId);
+    return { viewerUrl: `http://127.0.0.1:${info.viewerPort}` };
+  });
+
+  app.post<{ Params: { botId: string }; Body: { driver: ControlDriver } }>(
+    "/bots/:botId/computer/control",
+    async (req) => {
+      const driver = req.body.driver;
+      setControl(req.params.botId, driver);
+      return { driver };
     },
   );
 

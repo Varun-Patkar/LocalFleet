@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { listBots } from "./api.ts";
+import { listBots, startComputer, setControl } from "./api.ts";
 import { useFleetStore } from "./store.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Thread } from "./components/Thread.tsx";
 import { Composer } from "./components/Composer.tsx";
+import { ComputerPanel } from "./components/ComputerPanel.tsx";
 
 export function App() {
   const bots = useFleetStore((s) => s.bots);
@@ -35,6 +36,9 @@ export function App() {
         )}
         <Composer botId={activeBot} />
       </main>
+      {activeBot ? (
+        <ComputerPanel botId={activeBot} api={{ startComputer, setControl }} />
+      ) : null}
     </div>
   );
 }

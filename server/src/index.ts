@@ -5,11 +5,13 @@ import { Registry } from "./harness/registry.ts";
 import { fakeDriver } from "./drivers/fake.ts";
 import { lmstudioDriver } from "./drivers/lmstudio.ts";
 import { ghcpDriver } from "./drivers/ghcp.ts";
+import { ContainerManager, dockerRunner } from "./container/manager.ts";
 import { DATA_DIR, HARNESS_PORT } from "./config.ts";
 
 const store = openStore(DATA_DIR);
 const bus = new EventBus();
 const registry = new Registry(bus);
+const containers = new ContainerManager(dockerRunner, DATA_DIR);
 
 registry.register(fakeDriver);
 
@@ -17,7 +19,7 @@ registry.register(fakeDriver);
 registry.register(lmstudioDriver); // Task 8
 registry.register(ghcpDriver); // Task 12
 
-const app = buildApp({ store, registry, bus });
+const app = buildApp({ store, registry, bus, containers });
 
 app
   .listen({ port: HARNESS_PORT, host: "127.0.0.1" })
