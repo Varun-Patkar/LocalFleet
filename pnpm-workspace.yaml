@@ -1,0 +1,14 @@
+packages:
+  - shared
+  - server
+  - web
+  - supervisor
+
+allowBuilds:
+  esbuild: set this to true or false
+
+onlyBuiltDependencies:
+  - esbuild
+
+dangerouslyAllowAllBuilds: true
+verifyDepsBeforeRun: false

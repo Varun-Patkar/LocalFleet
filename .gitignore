@@ -1,0 +1,33 @@
+# Research / reference material (kept on disk, never tracked)
+.research/
+
+# SDD scratch (ledger, briefs, review packages)
+.superpowers/
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+out/
+release/
+*.tsbuildinfo
+
+# Local runtime data (created at ~/.localfleet by default; ignore any local copy)
+.localfleet/
+fleet-workspace/
+
+# Logs & env
+*.log
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
