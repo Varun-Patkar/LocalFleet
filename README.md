@@ -1,5 +1,11 @@
 # LocalFleet
 
+![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
+![Electron](https://img.shields.io/badge/Electron-32-47848F?logo=electron&logoColor=white)
+![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![Node](https://img.shields.io/badge/Node-%3E%3D22-339933?logo=nodedotjs&logoColor=white)
+
 LocalFleet is a local-first chat app where each bot is a real agent — backed by
 either [LM Studio](https://lmstudio.ai) (OpenAI-compatible) or the
 [GitHub Copilot CLI](https://github.com/github/copilot-cli) — with its own
@@ -38,3 +44,17 @@ Create a bot via the UI (or `POST /bots {name, engine, model?, system?}`):
 
 Each bot can open its own desktop container (bind-mounted to the shared
 `fleet-workspace/`) from the computer panel.
+
+## License
+
+LocalFleet's own source is released under the [MIT License](LICENSE).
+
+Portions are adapted from [OpenMausBot](https://github.com/milind-soni/OpenMausBot),
+licensed under the Apache License 2.0. Those adapted modules — the driver
+contracts, the OpenAI-compatible and ACP driver patterns, and the
+container-computer lifecycle — retain their attribution in
+[`third_party/NOTICE`](third_party/NOTICE) and in file headers, as that license
+requires.
+
+LocalFleet is an independent project inspired by Grok Bot; it is not affiliated
+with or endorsed by xAI or GitHub.
