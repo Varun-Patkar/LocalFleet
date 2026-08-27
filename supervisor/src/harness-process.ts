@@ -45,8 +45,17 @@ export class HarnessProcess {
   }
 
   async stop(): Promise<void> {
-    if (!this.child) return;
-    this.child.kill();
+    const child = this.child;
+    if (!child) return;
     this.child = undefined;
+    const pid = child.pid;
+    // On win32 the harness is spawned via a shell (`tsx` resolves to a .cmd),
+    // so killing the child would orphan tsx and its `copilot` grandchildren.
+    // taskkill /T /F tears down the whole process tree.
+    if (pid !== undefined && process.platform === "win32") {
+      spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+    } else {
+      child.kill();
+    }
   }
 }

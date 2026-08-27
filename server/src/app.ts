@@ -59,6 +59,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   // Admin routes the supervisor calls during graceful shutdown, before it kills
   // the harness process.
+  app.post("/admin/stop-turns", async () => {
+    await registry.disposeAll();
+    return { ok: true };
+  });
+
   app.post("/admin/stop-containers", async () => {
     await containers?.stopAll();
     return { ok: true };

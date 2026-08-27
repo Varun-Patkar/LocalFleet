@@ -50,6 +50,7 @@ async function onExit(): Promise<void> {
   };
 
   for await (const progress of runShutdown({
+    stopTurns: () => post("/admin/stop-turns"),
     stopContainers: () => post("/admin/stop-containers"),
     flush: () => post("/admin/flush"),
   })) {

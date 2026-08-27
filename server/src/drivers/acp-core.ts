@@ -84,11 +84,7 @@ export class AcpClient {
     if (this.disposed) return;
     this.disposed = true;
     this.rejectAll(new Error("acp client disposed"));
-    try {
-      this.child.kill();
-    } catch {
-      // already gone
-    }
+    killTree(this.child);
   }
 
   private write(obj: unknown): void {
@@ -155,4 +151,25 @@ export class AcpClient {
 /** Spawn an ACP CLI and return a ready client. */
 export function spawnAcp(command: string, args: string[], opts: AcpSpawnOptions = {}): AcpClient {
   return new AcpClient(command, args, opts);
+}
+
+/** Kill a child and its descendants. The Copilot CLI spawns MCP servers and
+ * `docker exec` grandchildren, so a bare `child.kill()` on Windows would orphan
+ * them; `taskkill /T /F` terminates the whole tree. */
+function killTree(child: ChildProcessWithoutNullStreams): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (process.platform === "win32") {
+    try {
+      spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+      return;
+    } catch {
+      // fall through to signal-based kill
+    }
+  }
+  try {
+    child.kill();
+  } catch {
+    // already gone
+  }
 }
