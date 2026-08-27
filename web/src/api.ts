@@ -1,0 +1,50 @@
+import type { RuntimeEvent } from "@localfleet/shared";
+
+export interface Bot {
+  id: string;
+  name: string;
+  engine: string;
+  model?: string;
+  system?: string;
+  createdAt: string;
+}
+
+export interface CreateBotInput {
+  name: string;
+  engine: string;
+  model?: string;
+  system?: string;
+}
+
+async function json<T>(res: Response): Promise<T> {
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return (await res.json()) as T;
+}
+
+export async function listBots(): Promise<Bot[]> {
+  return json<Bot[]>(await fetch("/bots"));
+}
+
+export async function createBot(input: CreateBotInput): Promise<Bot> {
+  return json<Bot>(
+    await fetch("/bots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
+}
+
+export async function sendTurn(botId: string, text: string): Promise<{ turnId: string }> {
+  return json<{ turnId: string }>(
+    await fetch(`/threads/${encodeURIComponent(botId)}/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }),
+  );
+}
+
+export async function getThread(botId: string): Promise<RuntimeEvent[]> {
+  return json<RuntimeEvent[]>(await fetch(`/threads/${encodeURIComponent(botId)}`));
+}
