@@ -57,6 +57,17 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get("/health", async () => ({ ok: true }));
 
+  // Admin routes the supervisor calls during graceful shutdown, before it kills
+  // the harness process.
+  app.post("/admin/stop-containers", async () => {
+    await containers?.stopAll();
+    return { ok: true };
+  });
+
+  // The store writes synchronously (sqlite + ndjson append) so there is nothing
+  // to flush; kept as a safe no-op so the supervisor cleanup step is uniform.
+  app.post("/admin/flush", async () => ({ ok: true }));
+
   app.get("/bots", async () => store.listBots());
 
   app.post<{ Body: { name: string; engine: string; model?: string; system?: string } }>(
