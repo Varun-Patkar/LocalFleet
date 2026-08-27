@@ -4,6 +4,7 @@ import { EventBus } from "./harness/bus.ts";
 import { Registry } from "./harness/registry.ts";
 import { fakeDriver } from "./drivers/fake.ts";
 import { lmstudioDriver } from "./drivers/lmstudio.ts";
+import { ghcpDriver } from "./drivers/ghcp.ts";
 import { DATA_DIR, HARNESS_PORT } from "./config.ts";
 
 const store = openStore(DATA_DIR);
@@ -14,7 +15,7 @@ registry.register(fakeDriver);
 
 // --- Additional drivers registered in later tasks ---
 registry.register(lmstudioDriver); // Task 8
-// registry.register(ghcpDriver);     // Task 12
+registry.register(ghcpDriver); // Task 12
 
 const app = buildApp({ store, registry, bus });
 

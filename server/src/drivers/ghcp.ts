@@ -1,0 +1,324 @@
+// Adapted from OpenMausBot (Apache-2.0). See third_party/NOTICE.
+// See github/copilot-cli#3889.
+//
+// GitHub Copilot CLI driver over ACP (Agent Client Protocol) — line-delimited
+// JSON-RPC-2.0 on stdio. Copilot CLI accepts stdio `mcpServers` in
+// `session/new` but does NOT connect them (issue #3889); per-turn MCP
+// integrations must instead be passed at PROCESS SPAWN via the CLI flag
+// `--additional-mcp-config <jsonFilePath>`. Because that flag is process-level
+// (not per-session), the child is spawned LAZILY on the first sendTurn so the
+// flag can be built from that turn's integrations. One process per instance;
+// sessions are cached per threadId via `session/new`.
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  newEventId,
+  newId,
+  type DriverCreateInput,
+  type ModelCatalog,
+  type ProviderAdapter,
+  type ProviderDriver,
+  type ProviderInstance,
+  type ProviderSnapshot,
+  type RuntimeEvent,
+  type RuntimeEventListener,
+  type SendTurnInput,
+  type ThreadId,
+  type TurnStartResult,
+} from "@localfleet/shared";
+import { spawnAcp, type AcpClient } from "./acp-core.ts";
+
+const DRIVER_KIND = "ghcp";
+const DEFAULT_COMMAND = "copilot";
+/** Argv (after the binary) that puts the Copilot CLI into ACP stdio mode.
+ * The fake ignores unknown args, so only the real CLI cares about this. */
+const ACP_ARGS = ["--stdio"];
+const INIT_TIMEOUT = 20_000;
+const NEW_SESSION_TIMEOUT = 30_000;
+
+const DEFAULT_MODELS: ModelCatalog = {
+  default: "gpt-5",
+  options: [{ id: "gpt-5", label: "GPT-5" }],
+};
+
+export interface GhcpConfig {
+  command?: string;
+  extraMcpConfigPath?: string;
+}
+
+function decodeConfig(raw: unknown): GhcpConfig {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  return {
+    command: typeof o.command === "string" && o.command ? o.command : DEFAULT_COMMAND,
+    extraMcpConfigPath:
+      typeof o.extraMcpConfigPath === "string" && o.extraMcpConfigPath
+        ? o.extraMcpConfigPath
+        : undefined,
+  };
+}
+
+/** Build a temp MCP config JSON from a turn's integrations for #3889's
+ * `--additional-mcp-config`. Returns null when the turn carries none. */
+function writeAdditionalMcpConfig(turn: SendTurnInput): string | null {
+  const servers: Record<string, { command: string; args: string[]; env: Record<string, string> }> = {};
+  const computer = turn.integrations?.computer;
+  const localComputer = turn.integrations?.localComputer;
+  const agents = turn.integrations?.agents;
+  if (localComputer) {
+    servers.computer = {
+      command: localComputer.command,
+      args: localComputer.args,
+      env: localComputer.env ?? {},
+    };
+  }
+  if (agents) {
+    servers.agents = { command: agents.command, args: agents.args, env: agents.env };
+  }
+  // Cloud `computer` (box) is reached through a REST-to-MCP proxy elsewhere;
+  // the ghcp MVP wires only stdio integrations into the additional config.
+  if (computer && !localComputer) {
+    // Marker so the bundle records that a cloud computer was requested; the
+    // proxy command is injected by the container layer in a later task.
+  }
+  if (Object.keys(servers).length === 0) return null;
+  const dir = mkdtempSync(join(tmpdir(), "ghcp-mcp-"));
+  const path = join(dir, "mcp.json");
+  writeFileSync(path, JSON.stringify({ mcpServers: servers }), "utf8");
+  return path;
+}
+
+export const ghcpDriver: ProviderDriver<GhcpConfig> = {
+  driverKind: DRIVER_KIND,
+  metadata: {
+    displayName: "GitHub Copilot",
+    supportsMultipleInstances: true,
+    access: "subscription",
+  },
+  install: {
+    command: {
+      darwin: "npm install -g @github/copilot",
+      linux: "npm install -g @github/copilot",
+      win32: "npm install -g @github/copilot",
+    },
+    docsUrl: "https://github.com/github/copilot-cli",
+    signInCommand: "copilot",
+    needsNode: true,
+  },
+  decodeConfig,
+  defaultConfig: () => decodeConfig({}),
+  models: DEFAULT_MODELS,
+
+  async create(input: DriverCreateInput<GhcpConfig>): Promise<ProviderInstance> {
+    const config = decodeConfig(input.config);
+    const command = config.command ?? DEFAULT_COMMAND;
+
+    const listeners = new Set<RuntimeEventListener>();
+    const active = new Map<ThreadId, { turnId: string; sessionId: string | null }>();
+    const threadSessions = new Map<ThreadId, string>();
+    const sessionThreads = new Map<string, ThreadId>();
+
+    let client: AcpClient | null = null;
+    let clientReady: Promise<AcpClient> | null = null;
+
+    const emit = (event: RuntimeEvent): void => {
+      for (const listener of [...listeners]) listener(event);
+    };
+    const base = (threadId: ThreadId, turnId: string) => ({
+      eventId: newEventId(),
+      provider: DRIVER_KIND,
+      threadId,
+      turnId,
+      createdAt: new Date().toISOString(),
+    });
+
+    // The command may be a bare binary ("copilot") or a path to a Node script
+    // (the fake CLI). A `.mjs`/`.js` command is run with the current Node.
+    const spawnInvocation = (mcpConfigPath: string | null): { cmd: string; args: string[] } => {
+      const extra = [
+        ...(mcpConfigPath ? ["--additional-mcp-config", mcpConfigPath] : []),
+        ...(config.extraMcpConfigPath ? ["--additional-mcp-config", config.extraMcpConfigPath] : []),
+      ];
+      if (/\.(mjs|cjs|js)$/.test(command)) {
+        return { cmd: process.execPath, args: [command, ...ACP_ARGS, ...extra] };
+      }
+      return { cmd: command, args: [...ACP_ARGS, ...extra] };
+    };
+
+    const routeUpdate = (params: any): void => {
+      const threadId = sessionThreads.get(params?.sessionId);
+      if (!threadId) return;
+      const turn = active.get(threadId);
+      if (!turn) return;
+      const u = params.update ?? {};
+      if (u.sessionUpdate === "agent_message_chunk") {
+        const delta = u.content?.text;
+        if (typeof delta === "string" && delta) {
+          emit({ ...base(threadId, turn.turnId), type: "content.delta", streamKind: "assistant_text", delta });
+        }
+      } else if (u.sessionUpdate === "agent_thought_chunk") {
+        const delta = u.content?.text;
+        if (typeof delta === "string" && delta) {
+          emit({ ...base(threadId, turn.turnId), type: "content.delta", streamKind: "reasoning_text", delta });
+        }
+      } else if (u.sessionUpdate === "tool_call") {
+        emit({
+          ...base(threadId, turn.turnId),
+          type: "item.started",
+          itemType: "tool",
+          title: String(u.rawInput?.command ?? u.title ?? "tool").slice(0, 80),
+        });
+      } else if (u.sessionUpdate === "tool_call_update") {
+        if (u.status === "completed" || u.status === "failed") {
+          emit({
+            ...base(threadId, turn.turnId),
+            type: "item.completed",
+            itemType: "tool",
+            ok: u.status !== "failed",
+          });
+        }
+      }
+    };
+
+    const routePermission = (id: number | string, params: any): void => {
+      const threadId = sessionThreads.get(params?.sessionId);
+      const turn = threadId ? active.get(threadId) : undefined;
+      if (threadId && turn) {
+        const toolCall = params.toolCall ?? {};
+        emit({
+          ...base(threadId, turn.turnId),
+          type: "request.opened",
+          requestType: "permission",
+          tool: String(toolCall.kind ?? "tool"),
+          summary: String(toolCall.rawInput?.command ?? toolCall.title ?? "permission request").slice(0, 200),
+        });
+      }
+      // Fail closed: cancel until an explicit approval channel is wired.
+      client?.respond(id, { outcome: { outcome: "cancelled" } });
+    };
+
+    // Lazy: spawn + initialize on first turn so #3889's process-level
+    // `--additional-mcp-config` can carry that turn's integrations.
+    const ensureClient = async (turn: SendTurnInput): Promise<AcpClient> => {
+      if (clientReady) return clientReady;
+      clientReady = (async () => {
+        const mcpConfigPath = writeAdditionalMcpConfig(turn);
+        const { cmd, args } = spawnInvocation(mcpConfigPath);
+        const c = spawnAcp(cmd, args, {
+          cwd: turn.cwd ?? homedir(),
+          env: { ...process.env, ...input.environment },
+        });
+        c.onNotification("session/update", routeUpdate);
+        c.onServerRequest("session/request_permission", routePermission);
+        await c.request(
+          "initialize",
+          { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } } },
+          INIT_TIMEOUT,
+        );
+        client = c;
+        return c;
+      })();
+      return clientReady;
+    };
+
+    const ensureSession = async (c: AcpClient, turn: SendTurnInput): Promise<string> => {
+      const existing = threadSessions.get(turn.threadId);
+      if (existing) return existing;
+      const result = await c.request("session/new", { cwd: turn.cwd ?? homedir(), mcpServers: [] }, NEW_SESSION_TIMEOUT);
+      const sessionId = typeof result?.sessionId === "string" ? result.sessionId : null;
+      if (!sessionId) throw new Error("session/new returned no sessionId");
+      threadSessions.set(turn.threadId, sessionId);
+      sessionThreads.set(sessionId, turn.threadId);
+      emit({ ...base(turn.threadId, active.get(turn.threadId)!.turnId), type: "session.started", sessionId });
+      return sessionId;
+    };
+
+    const sendTurn = async (turn: SendTurnInput): Promise<TurnStartResult> => {
+      const { threadId } = turn;
+      if (active.has(threadId)) throw new Error("a turn is already running on this thread");
+      const turnId = newId();
+      active.set(threadId, { turnId, sessionId: null });
+      emit({ ...base(threadId, turnId), type: "turn.started" });
+
+      void (async () => {
+        try {
+          const c = await ensureClient(turn);
+          const sessionId = await ensureSession(c, turn);
+          active.set(threadId, { turnId, sessionId });
+          const text = turn.system ? `${turn.system}\n\n${turn.text}` : turn.text;
+          const result = await c.request("session/prompt", {
+            sessionId,
+            prompt: [{ type: "text", text }],
+          });
+          const reason = result?.stopReason;
+          active.delete(threadId);
+          emit({
+            ...base(threadId, turnId),
+            type: "turn.completed",
+            ok: reason === "end_turn" || reason === "cancelled",
+            stopReason: reason === "end_turn" ? null : (reason ?? "failed"),
+          });
+        } catch (e) {
+          active.delete(threadId);
+          emit({ ...base(threadId, turnId), type: "runtime.error", message: (e as Error).message });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "error" });
+        }
+      })();
+
+      return { turnId };
+    };
+
+    const disposeClient = (): void => {
+      client?.dispose();
+      client = null;
+      clientReady = null;
+    };
+
+    const adapter: ProviderAdapter = {
+      provider: DRIVER_KIND,
+      capabilities: {
+        sessionModelSwitch: "in-session",
+        computerMcp: true,
+        agentsMcp: true,
+        queueing: true,
+        images: false,
+      },
+      sendTurn,
+      interruptTurn: async (threadId) => {
+        const turn = active.get(threadId);
+        if (turn?.sessionId) client?.notify("session/cancel", { sessionId: turn.sessionId });
+      },
+      respondToRequest: async () => "unavailable" as const,
+      hasSession: (threadId) => threadSessions.has(threadId),
+      stopAll: async () => {
+        active.clear();
+        threadSessions.clear();
+        sessionThreads.clear();
+        disposeClient();
+      },
+      onEvent: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+
+    return {
+      instanceId: input.instanceId,
+      driverKind: DRIVER_KIND,
+      displayName: input.displayName,
+      enabled: input.enabled,
+      models: DEFAULT_MODELS,
+      adapter,
+      async snapshot(): Promise<ProviderSnapshot> {
+        return { state: "available", authenticated: true, billing: "subscription" };
+      },
+      async dispose(): Promise<void> {
+        active.clear();
+        threadSessions.clear();
+        sessionThreads.clear();
+        disposeClient();
+        listeners.clear();
+      },
+    };
+  },
+};
