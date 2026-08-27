@@ -17,6 +17,16 @@ export interface ContainerInfo {
 
 const VIEWER_PORT_BASE = 6900;
 const INTERNAL_VIEWER_PORT = 6901;
+const VALID_BOT_ID = /^[A-Za-z0-9_-]+$/;
+
+/** Reject any botId that could escape a container name or filesystem path
+ * (e.g. `../` traversal or a slash). Store ids come from `newId()`, so this
+ * only rejects hostile input. */
+export function assertValidBotId(botId: string): void {
+  if (!VALID_BOT_ID.test(botId)) {
+    throw new Error(`invalid botId: ${botId}`);
+  }
+}
 const MEMORY = "4g";
 const CPUS = "2";
 const PIDS_LIMIT = "512";
@@ -44,6 +54,7 @@ export class ContainerManager {
   ) {}
 
   async ensureFor(botId: string): Promise<ContainerInfo> {
+    assertValidBotId(botId);
     const existing = this.instances.get(botId);
     if (existing) return existing;
 
@@ -56,8 +67,17 @@ export class ContainerManager {
       socketPath: SOCKET_PATH,
     };
 
-    const { stdout } = await this.run(["inspect", containerName]);
-    if (stdout.trim() === "") {
+    // Real `docker inspect` of a missing container EXITS NON-ZERO, so the
+    // execFile-based runner rejects. Treat a rejection (or empty stdout) as
+    // "container absent" and take the create path.
+    let present = false;
+    try {
+      const { stdout } = await this.run(["inspect", containerName]);
+      present = stdout.trim() !== "";
+    } catch {
+      present = false;
+    }
+    if (!present) {
       await mkdir(workspaceDir, { recursive: true });
       await mkdir(`${workspaceDir}/bots/${botId}`, { recursive: true });
       await this.run([
@@ -74,7 +94,7 @@ export class ContainerManager {
         "--pids-limit",
         PIDS_LIMIT,
         "-p",
-        `${info.viewerPort}:${INTERNAL_VIEWER_PORT}`,
+        `127.0.0.1:${info.viewerPort}:${INTERNAL_VIEWER_PORT}`,
         "--label",
         `com.localfleet.bot=${botId}`,
         IMAGE_TAG,

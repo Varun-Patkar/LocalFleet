@@ -89,13 +89,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.post<{ Params: { botId: string } }>("/bots/:botId/computer", async (req, reply) => {
     if (!containers) return reply.code(500).send({ error: "containers unavailable" });
+    if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "bot not found" });
     const info = await containers.ensureFor(req.params.botId);
     return { viewerUrl: `http://127.0.0.1:${info.viewerPort}` };
   });
 
   app.post<{ Params: { botId: string }; Body: { driver: ControlDriver } }>(
     "/bots/:botId/computer/control",
-    async (req) => {
+    async (req, reply) => {
+      if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "bot not found" });
       const driver = req.body.driver;
       setControl(req.params.botId, driver);
       return { driver };
