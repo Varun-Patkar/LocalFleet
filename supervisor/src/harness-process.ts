@@ -1,5 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Repo root relative to this module (supervisor/src in dev, supervisor/dist when bundled).
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 // Polls GET http://127.0.0.1:${port}/health until it returns {ok:true} or the
 // timeout elapses. Pure and Electron-free so it is unit-testable under vitest.
@@ -30,9 +34,11 @@ export class HarnessProcess {
 
   async start(): Promise<{ port: number }> {
     // Spawn the harness via tsx running the server entrypoint as a child process.
-    const entry = resolve(process.cwd(), "server/src/index.ts");
+    // Resolve against the repo root so it works regardless of the launcher's cwd.
+    const entry = resolve(REPO_ROOT, "server/src/index.ts");
     this.child = spawn("tsx", [entry], {
       stdio: "inherit",
+      cwd: REPO_ROOT,
       shell: process.platform === "win32",
       env: process.env,
     });

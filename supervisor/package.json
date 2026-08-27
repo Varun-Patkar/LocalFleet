@@ -2,7 +2,11 @@
   "name": "@localfleet/supervisor",
   "version": "0.0.0",
   "type": "module",
-  "main": "src/main.ts",
-  "scripts": { "start": "electron ." },
-  "dependencies": { "electron": "^32.0.0" }
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron ."
+  },
+  "dependencies": { "electron": "^32.0.0" },
+  "devDependencies": { "esbuild": "^0.24.0" }
 }

@@ -1,7 +1,10 @@
 import { app, Tray, Menu, shell, BrowserWindow } from "electron";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { HarnessProcess } from "./harness-process.ts";
 import { runShutdown } from "./shutdown.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 const HARNESS_PORT = 8799;
 const APP_URL = `http://127.0.0.1:${HARNESS_PORT}`;
@@ -14,7 +17,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.whenReady().then(async () => {
     await harness.start();
-    tray = new Tray(resolve(import.meta.dirname, "../assets/tray.png"));
+    tray = new Tray(resolve(here, "../assets/tray.png"));
     tray.setToolTip("LocalFleet");
     tray.setContextMenu(
       Menu.buildFromTemplate([
@@ -39,7 +42,7 @@ async function onExit(): Promise<void> {
     title: "LocalFleet",
     webPreferences: { nodeIntegration: true, contextIsolation: false },
   });
-  await win.loadFile(resolve(import.meta.dirname, "../shutdown.html"));
+  await win.loadFile(resolve(here, "../shutdown.html"));
 
   const post = async (path: string) => {
     try {
