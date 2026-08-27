@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-This project includes code adapted from OpenMausBot
-(https://github.com/milind-soni/OpenMausBot), licensed under the Apache License,
-Version 2.0. Those portions remain under Apache-2.0; see `third_party/NOTICE` and
-individual file headers for details.
