@@ -5,6 +5,10 @@ const target = "http://127.0.0.1:8799";
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    outDir: "../supervisor/web-dist",
+    emptyOutDir: true,
+  },
   server: {
     port: 5199,
     proxy: {

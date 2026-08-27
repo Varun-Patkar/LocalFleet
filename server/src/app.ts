@@ -1,4 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
+import fastifyStatic from "@fastify/static";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import type { RuntimeEvent } from "@localfleet/shared";
 import type { Store } from "./store.ts";
 import type { Registry } from "./harness/registry.ts";
@@ -45,6 +48,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   // Persist every runtime event to its thread transcript exactly once.
   bus.subscribe((e) => store.appendEvent(e.threadId, e));
+
+  // Serve the built supervisor web bundle at / when it has been produced.
+  const webDist = resolve(deps.webDist ?? resolve(process.cwd(), "supervisor/web-dist"));
+  if (existsSync(webDist)) {
+    app.register(fastifyStatic, { root: webDist });
+  }
 
   app.get("/health", async () => ({ ok: true }));
 
