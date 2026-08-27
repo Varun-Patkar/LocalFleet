@@ -1,0 +1,8 @@
+{
+  "name": "@localfleet/supervisor",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "src/main.ts",
+  "scripts": { "start": "electron ." },
+  "dependencies": { "electron": "^32.0.0" }
+}
