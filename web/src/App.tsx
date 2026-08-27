@@ -29,7 +29,7 @@ export function App() {
       <main className="chat">
         <header className="chat-header">{activeName ?? "LocalFleet"}</header>
         {activeBot ? (
-          <Thread events={threads[activeBot] ?? []} />
+          <Thread botId={activeBot} events={threads[activeBot] ?? []} />
         ) : (
           <div className="empty">Select a bot to start chatting</div>
         )}

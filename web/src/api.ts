@@ -48,3 +48,20 @@ export async function sendTurn(botId: string, text: string): Promise<{ turnId: s
 export async function getThread(botId: string): Promise<RuntimeEvent[]> {
   return json<RuntimeEvent[]>(await fetch(`/threads/${encodeURIComponent(botId)}`));
 }
+
+export async function respondToRequest(
+  botId: string,
+  requestId: string,
+  decision: { behavior: "allow" | "deny" | "answer"; message?: string },
+): Promise<{ outcome: string }> {
+  return json<{ outcome: string }>(
+    await fetch(
+      `/threads/${encodeURIComponent(botId)}/requests/${encodeURIComponent(requestId)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(decision),
+      },
+    ),
+  );
+}

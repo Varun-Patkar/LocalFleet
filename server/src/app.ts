@@ -50,6 +50,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     store.readThread(req.params.botId),
   );
 
+  app.post<{
+    Params: { botId: string; requestId: string };
+    Body: { behavior: "allow" | "deny" | "answer"; message?: string };
+  }>("/threads/:botId/requests/:requestId", async (req) => {
+    const { botId, requestId } = req.params;
+    const { behavior, message } = req.body;
+    const outcome = await registry
+      .getInstance(botId)
+      ?.adapter.respondToRequest(botId, requestId, { behavior, message });
+    return { outcome };
+  });
+
   app.get("/events", (req, reply) => {
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
