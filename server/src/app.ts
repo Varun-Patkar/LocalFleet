@@ -4,7 +4,8 @@ import type { Store } from "./store.ts";
 import type { Registry } from "./harness/registry.ts";
 import type { EventBus } from "./harness/bus.ts";
 import type { ContainerManager } from "./container/manager.ts";
-import { setControl, type ControlDriver } from "./container/control.ts";
+import { getControl, setControl, type ControlDriver } from "./container/control.ts";
+import { computerIntegration } from "./container/computer-mcp.ts";
 
 export interface AppDeps {
   store: Store;
@@ -39,11 +40,16 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const bot = store.getBot(botId);
       if (!bot) return reply.code(404).send({ error: "bot not found" });
       const instance = await registry.ensureInstance(bot.engine, botId);
+      // Hand the bot its container "hands" only while the computer is running
+      // for this bot AND the human hasn't taken the wheel.
+      const info = containers?.get(botId);
+      const withComputer = info && getControl(botId) === "bot";
       const result = await instance.adapter.sendTurn({
         threadId: botId,
         text: req.body.text,
         system: bot.system,
         model: bot.model,
+        ...(withComputer ? { integrations: { localComputer: computerIntegration(info) } } : {}),
       });
       return { turnId: result.turnId };
     },
