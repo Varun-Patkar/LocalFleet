@@ -12,6 +12,31 @@ export interface AppDeps {
   registry: Registry;
   bus: EventBus;
   containers?: ContainerManager;
+  webDist?: string;
+}
+
+// Runs a single turn for a bot; shared by the HTTP route and the routine scheduler.
+export async function runTurn(
+  deps: Pick<AppDeps, "store" | "registry" | "containers">,
+  botId: string,
+  text: string,
+): Promise<{ turnId: string }> {
+  const { store, registry, containers } = deps;
+  const bot = store.getBot(botId);
+  if (!bot) throw new Error(`bot not found: ${botId}`);
+  const instance = await registry.ensureInstance(bot.engine, botId);
+  // Hand the bot its container "hands" only while the computer is running
+  // for this bot AND the human hasn't taken the wheel.
+  const info = containers?.get(botId);
+  const withComputer = info && getControl(botId) === "bot";
+  const result = await instance.adapter.sendTurn({
+    threadId: botId,
+    text,
+    system: bot.system,
+    model: bot.model,
+    ...(withComputer ? { integrations: { localComputer: computerIntegration(info) } } : {}),
+  });
+  return { turnId: result.turnId };
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -37,21 +62,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     "/threads/:botId/turns",
     async (req, reply) => {
       const botId = req.params.botId;
-      const bot = store.getBot(botId);
-      if (!bot) return reply.code(404).send({ error: "bot not found" });
-      const instance = await registry.ensureInstance(bot.engine, botId);
-      // Hand the bot its container "hands" only while the computer is running
-      // for this bot AND the human hasn't taken the wheel.
-      const info = containers?.get(botId);
-      const withComputer = info && getControl(botId) === "bot";
-      const result = await instance.adapter.sendTurn({
-        threadId: botId,
-        text: req.body.text,
-        system: bot.system,
-        model: bot.model,
-        ...(withComputer ? { integrations: { localComputer: computerIntegration(info) } } : {}),
-      });
-      return { turnId: result.turnId };
+      if (!store.getBot(botId)) return reply.code(404).send({ error: "bot not found" });
+      return runTurn({ store, registry, containers }, botId, req.body.text);
     },
   );
 
@@ -69,6 +81,25 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return { driver };
     },
   );
+
+  app.get<{ Params: { botId: string } }>("/bots/:botId/routines", async (req) =>
+    store.listRoutines(req.params.botId),
+  );
+
+  app.post<{ Params: { botId: string }; Body: { prompt: string; intervalMs: number } }>(
+    "/bots/:botId/routines",
+    async (req) =>
+      store.createRoutine({
+        botId: req.params.botId,
+        prompt: req.body.prompt,
+        intervalMs: req.body.intervalMs,
+      }),
+  );
+
+  app.delete<{ Params: { id: string } }>("/routines/:id", async (req) => {
+    store.deleteRoutine(req.params.id);
+    return { ok: true };
+  });
 
   app.get<{ Params: { botId: string } }>("/threads/:botId", async (req) =>
     store.readThread(req.params.botId),

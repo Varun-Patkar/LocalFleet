@@ -84,3 +84,34 @@ export async function setControl(
     }),
   );
 }
+
+export interface Routine {
+  id: string;
+  botId: string;
+  prompt: string;
+  intervalMs: number;
+  lastRunAt: number;
+}
+
+export async function listRoutines(botId: string): Promise<Routine[]> {
+  return json<Routine[]>(await fetch(`/bots/${encodeURIComponent(botId)}/routines`));
+}
+
+export async function createRoutine(
+  botId: string,
+  input: { prompt: string; intervalMs: number },
+): Promise<Routine> {
+  return json<Routine>(
+    await fetch(`/bots/${encodeURIComponent(botId)}/routines`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
+}
+
+export async function deleteRoutine(id: string): Promise<{ ok: boolean }> {
+  return json<{ ok: boolean }>(
+    await fetch(`/routines/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  );
+}

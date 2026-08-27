@@ -5,6 +5,7 @@ import { Sidebar } from "./components/Sidebar.tsx";
 import { Thread } from "./components/Thread.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { ComputerPanel } from "./components/ComputerPanel.tsx";
+import { Routines } from "./components/Routines.tsx";
 
 export function App() {
   const bots = useFleetStore((s) => s.bots);
@@ -39,6 +40,7 @@ export function App() {
       {activeBot ? (
         <ComputerPanel botId={activeBot} api={{ startComputer, setControl }} />
       ) : null}
+      {activeBot ? <Routines botId={activeBot} /> : null}
     </div>
   );
 }

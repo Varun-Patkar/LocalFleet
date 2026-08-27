@@ -3,6 +3,14 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { newId, type RuntimeEvent } from "@localfleet/shared";
 
+export interface Routine {
+  id: string;
+  botId: string;
+  prompt: string;
+  intervalMs: number;
+  lastRunAt: number;
+}
+
 export interface Bot {
   id: string;
   name: string;
@@ -19,7 +27,20 @@ export interface Store {
   updateBot(id: string, patch: Partial<Omit<Bot, "id" | "createdAt">>): Bot;
   appendEvent(threadId: string, event: RuntimeEvent): void;
   readThread(threadId: string): RuntimeEvent[];
+  createRoutine(input: { botId: string; prompt: string; intervalMs: number }): Routine;
+  listRoutines(botId: string): Routine[];
+  deleteRoutine(id: string): void;
+  dueRoutines(now: number): Routine[];
+  markRun(id: string, now: number): void;
   close(): void;
+}
+
+interface RoutineRow {
+  id: string;
+  botId: string;
+  prompt: string;
+  intervalMs: number;
+  lastRunAt: number;
 }
 
 interface BotRow {
@@ -55,6 +76,15 @@ export function openStore(dataDir: string): Store {
       model TEXT,
       system TEXT,
       createdAt TEXT NOT NULL
+    )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS routines (
+      id TEXT PRIMARY KEY,
+      botId TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      intervalMs INTEGER NOT NULL,
+      lastRunAt INTEGER NOT NULL
     )`,
   );
 
@@ -121,6 +151,36 @@ export function openStore(dataDir: string): Store {
         .split("\n")
         .filter((line) => line.length > 0)
         .map((line) => JSON.parse(line) as RuntimeEvent);
+    },
+    createRoutine(input) {
+      const routine: Routine = {
+        id: newId(),
+        botId: input.botId,
+        prompt: input.prompt,
+        intervalMs: input.intervalMs,
+        lastRunAt: 0,
+      };
+      db.prepare(
+        `INSERT INTO routines (id, botId, prompt, intervalMs, lastRunAt)
+         VALUES (@id, @botId, @prompt, @intervalMs, @lastRunAt)`,
+      ).run(routine);
+      return routine;
+    },
+    listRoutines(botId) {
+      return db
+        .prepare(`SELECT * FROM routines WHERE botId = ? ORDER BY id`)
+        .all(botId) as RoutineRow[];
+    },
+    deleteRoutine(id) {
+      db.prepare(`DELETE FROM routines WHERE id = ?`).run(id);
+    },
+    dueRoutines(now) {
+      return db
+        .prepare(`SELECT * FROM routines WHERE lastRunAt + intervalMs <= ?`)
+        .all(now) as RoutineRow[];
+    },
+    markRun(id, now) {
+      db.prepare(`UPDATE routines SET lastRunAt = ? WHERE id = ?`).run(now, id);
     },
     close() {
       db.close();
