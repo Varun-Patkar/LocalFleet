@@ -88,6 +88,22 @@ function writeAdditionalMcpConfig(turn: SendTurnInput): string | null {
   return path;
 }
 
+/** Stable serialization of a turn's integrations so the driver can tell when a
+ * later turn needs a DIFFERENT process-level `--additional-mcp-config` (#3889)
+ * than the live child was spawned with, and respawn accordingly. */
+function integrationsHash(turn: SendTurnInput): string {
+  const stable = (v: unknown): string => {
+    if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
+    if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
+      .join(",")}}`;
+  };
+  return stable(turn.integrations ?? null);
+}
+
 export const ghcpDriver: ProviderDriver<GhcpConfig> = {
   driverKind: DRIVER_KIND,
   metadata: {
@@ -120,6 +136,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
 
     let client: AcpClient | null = null;
     let clientReady: Promise<AcpClient> | null = null;
+    let spawnedHash: string | null = null;
 
     const emit = (event: RuntimeEvent): void => {
       for (const listener of [...listeners]) listener(event);
@@ -198,9 +215,20 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
     };
 
     // Lazy: spawn + initialize on first turn so #3889's process-level
-    // `--additional-mcp-config` can carry that turn's integrations.
+    // `--additional-mcp-config` can carry that turn's integrations. When a
+    // later turn needs a DIFFERENT integration set than the live child was
+    // spawned with, dispose the child and respawn before running the turn.
     const ensureClient = async (turn: SendTurnInput): Promise<AcpClient> => {
-      if (clientReady) return clientReady;
+      const hash = integrationsHash(turn);
+      if (clientReady) {
+        if (hash === spawnedHash) return clientReady;
+        // Integrations changed (e.g. computer became available) — the CLI flag
+        // is process-level, so respawn. Drop cached sessions bound to the dead
+        // child so the new one gets a fresh session/new.
+        disposeClient();
+        threadSessions.clear();
+        sessionThreads.clear();
+      }
       clientReady = (async () => {
         const mcpConfigPath = writeAdditionalMcpConfig(turn);
         const { cmd, args } = spawnInvocation(mcpConfigPath);
@@ -216,6 +244,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
           INIT_TIMEOUT,
         );
         client = c;
+        spawnedHash = hash;
         return c;
       })();
       return clientReady;
@@ -272,6 +301,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       client?.dispose();
       client = null;
       clientReady = null;
+      spawnedHash = null;
     };
 
     const adapter: ProviderAdapter = {

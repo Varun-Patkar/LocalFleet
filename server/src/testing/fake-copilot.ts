@@ -7,8 +7,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const FAKE_SCRIPT = `
+import { readFileSync } from "node:fs";
 let buf = "";
 process.stdin.setEncoding("utf8");
+
+// Report the process-level --additional-mcp-config (#3889) this child was
+// spawned with, so tests can prove a respawn happened with new integrations.
+function spawnedMcpServers() {
+  const i = process.argv.indexOf("--additional-mcp-config");
+  if (i === -1) return "";
+  try {
+    const cfg = JSON.parse(readFileSync(process.argv[i + 1], "utf8"));
+    return Object.keys(cfg.mcpServers || {}).join(",");
+  } catch {
+    return "";
+  }
+}
 
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -59,6 +73,8 @@ function handle(msg) {
     const sessionId = msg.params && msg.params.sessionId;
     update(sessionId, "po");
     update(sessionId, "ng");
+    const servers = spawnedMcpServers();
+    if (servers) update(sessionId, "|mcp:" + servers);
     send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
     return;
   }
