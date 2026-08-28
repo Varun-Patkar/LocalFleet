@@ -8,9 +8,11 @@
     "test:watch": "vitest",
     "typecheck": "tsc -b",
     "build:web": "pnpm --filter @localfleet/web build",
+    "gen:favicon": "node ./scripts/gen-favicon-png.mjs",
     "dev:server": "pnpm --filter @localfleet/server dev",
     "dev:web": "pnpm --filter @localfleet/web dev",
-    "start": "pnpm --filter @localfleet/supervisor start"
+    "start": "pnpm --filter @localfleet/supervisor start",
+    "start:detached": "node ./scripts/start-localfleet.mjs"
   },
   "devDependencies": {
     "typescript": "^5.6.0",

@@ -1,36 +1,349 @@
-import { test, expect } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import type { RuntimeEvent } from "@localfleet/shared";
 import { buildApp } from "./app.ts";
+import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
 import { Registry } from "./harness/registry.ts";
 import { EventBus } from "./harness/bus.ts";
 import { fakeDriver } from "./drivers/fake.ts";
 import { ContainerManager } from "./container/manager.ts";
-import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-test("create bot then run a turn produces transcript", async () => {
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()?.();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function freshApp() {
   const dir = mkdtempSync(join(tmpdir(), "lf-"));
+  tempDirs.push(dir);
   const bus = new EventBus();
-  const reg = new Registry(bus); reg.register(fakeDriver);
+  const registry = new Registry(bus);
+  registry.register(fakeDriver);
   const store = openStore(dir);
-  const app = buildApp({ store, registry: reg, bus });
+  const config = openConfigStore(dir);
+  const app = buildApp({ store, registry, bus, config });
+  cleanups.push(async () => {
+    await app.close();
+    store.close();
+  });
+  return { dir, bus, registry, store, config, app };
+}
+
+function freshAppWithoutFake() {
+  const dir = mkdtempSync(join(tmpdir(), "lf-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus);
+  const store = openStore(dir);
+  const config = openConfigStore(dir);
+  const app = buildApp({ store, registry, bus, config });
+  cleanups.push(async () => {
+    await app.close();
+    store.close();
+  });
+  return { dir, bus, registry, store, config, app };
+}
+
+test("create bot then run a turn emits and persists the user message first", async () => {
+  const { bus, store, app } = freshApp();
+  const live: RuntimeEvent[] = [];
+  bus.subscribe((event) => live.push(event));
   const bot = await app.inject({ method: "POST", url: "/bots", payload: { name: "B", engine: "fake" } });
   const id = bot.json().id;
   await app.inject({ method: "POST", url: `/threads/${id}/turns`, payload: { text: "hi" } });
   await new Promise((r) => setTimeout(r, 50));
-  const t = await app.inject({ method: "GET", url: `/threads/${id}` });
-  const types = t.json().map((e: any) => e.type);
-  expect(types).toContain("turn.completed");
+  expect(live[0]).toMatchObject({
+    type: "item.completed",
+    itemType: "user_text",
+    text: "hi",
+    threadId: id,
+  });
+  expect(live.some((event) => event.type === "turn.completed" && event.threadId === id)).toBe(true);
+  expect(store.readThread(id)[0]).toMatchObject({ itemType: "user_text", text: "hi" });
 });
 
 test("computer and control routes 404 for an unknown bot (M3)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "lf-"));
-  const bus = new EventBus();
-  const reg = new Registry(bus); reg.register(fakeDriver);
-  const store = openStore(dir);
+  const { dir, bus, registry, store, config } = freshApp();
   const containers = new ContainerManager(async () => ({ stdout: "" }), dir);
-  const app = buildApp({ store, registry: reg, bus, containers });
+  const app = buildApp({ store, registry, bus, containers, config });
   const c = await app.inject({ method: "POST", url: "/bots/nope/computer" });
   expect(c.statusCode).toBe(404);
   const ctl = await app.inject({ method: "POST", url: "/bots/nope/computer/control", payload: { driver: "user" } });
   expect(ctl.statusCode).toBe(404);
+});
+
+test("engines endpoints describe engines and refresh an engine model catalog", async () => {
+  const { registry, app } = freshApp();
+  const refreshModels = vi.spyOn(registry, "refreshModels");
+
+  const engines = await app.inject({ method: "GET", url: "/engines" });
+  expect(engines.statusCode).toBe(200);
+  expect(engines.json()).toEqual([
+    expect.objectContaining({
+      engine: "fake",
+      displayName: "Fake",
+      access: "custom",
+      state: "available",
+      authenticated: true,
+      models: { default: "fake-1", options: [{ id: "fake-1", label: "Fake" }] },
+    }),
+  ]);
+
+  const models = await app.inject({ method: "GET", url: "/engines/fake/models" });
+  expect(models.statusCode).toBe(200);
+  expect(models.json()).toEqual({ default: "fake-1", options: [{ id: "fake-1", label: "Fake" }] });
+  expect(refreshModels).toHaveBeenCalledWith("fake");
+
+  const unknown = await app.inject({ method: "GET", url: "/engines/nonexistent/models" });
+  expect(unknown.statusCode).toBe(404);
+  expect(unknown.json()).toEqual({ error: "engine not found" });
+});
+
+test("config endpoints redact secrets, persist updates, and reload only changed engines", async () => {
+  const { dir, registry, config, app } = freshApp();
+  const reloadEngines = vi.spyOn(registry, "reloadEngines").mockImplementation(async (engines) => {
+    expect([...engines]).toEqual(["openai-remote"]);
+    expect(readFileSync(join(dir, "config.json"), "utf8")).toContain("secret");
+  });
+
+  const initial = await app.inject({ method: "GET", url: "/config" });
+  expect(initial.statusCode).toBe(200);
+  expect(initial.json()).toEqual({
+    lmstudio: { url: "http://127.0.0.1:1234/v1" },
+    openaiCompat: { url: "", apiKeyConfigured: false },
+    defaults: {},
+  });
+
+  const response = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: {
+      engines: { openaiCompat: { url: "https://models.example/v1", apiKey: "secret" } },
+    },
+  });
+
+  expect(response.statusCode).toBe(200);
+  expect(response.body).not.toContain("secret");
+  expect(response.json()).toEqual({
+    lmstudio: { url: "http://127.0.0.1:1234/v1" },
+    openaiCompat: { url: "https://models.example/v1", apiKeyConfigured: true },
+    defaults: {},
+  });
+  expect(config.read().engines.openaiCompat).toEqual({ url: "https://models.example/v1", apiKey: "secret" });
+  expect(reloadEngines).toHaveBeenCalledOnce();
+});
+
+test("bot creation accepts registered fake engines and rejects unknown engines without persisting", async () => {
+  const { app: fakeApp } = freshApp();
+  const known = await fakeApp.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Planner", engine: "fake" },
+  });
+  expect(known.statusCode).toBe(200);
+  expect(known.json()).toMatchObject({ name: "Planner", engine: "fake" });
+
+  const { app: unknownApp, store } = freshAppWithoutFake();
+  const rejected = await unknownApp.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Ghost", engine: "unregistered" },
+  });
+  expect(rejected.statusCode).toBe(400);
+  expect(rejected.json()).toEqual({ error: "unknown engine" });
+  expect(store.listBots()).toEqual([]);
+});
+
+test("bot creation applies the configured engine default only when no model is supplied", async () => {
+  const { app, config } = freshApp();
+  config.update({ defaults: { fake: "fake-1" } });
+
+  const implicit = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Implicit", engine: "fake" },
+  });
+  expect(implicit.statusCode).toBe(200);
+  expect(implicit.json()).toMatchObject({ model: "fake-1" });
+
+  const blank = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Blank", engine: "fake", model: "" },
+  });
+  expect(blank.json()).toMatchObject({ model: "fake-1" });
+
+  const explicit = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Explicit", engine: "fake", model: "chosen-model" },
+  });
+  expect(explicit.json()).toMatchObject({ model: "chosen-model" });
+});
+
+test("bot creation leaves the model unset when the engine has no configured default", async () => {
+  const { app } = freshApp();
+  const created = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Unset", engine: "fake" },
+  });
+  expect(created.json().model).toBeUndefined();
+});
+
+test("config update rejects malformed payloads without mutating config", async () => {
+  const { config, registry, app } = freshApp();
+  config.update({
+    engines: { openaiCompat: { url: "https://models.example/v1", apiKey: "secret" } },
+    defaults: { fake: "fake-1" },
+  });
+  const baseline = config.read();
+  const reloadEngines = vi.spyOn(registry, "reloadEngines");
+
+  const malformed = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: { defaults: { lmstudio: 123 } },
+  });
+  expect(malformed.statusCode).toBe(400);
+  expect(config.read()).toEqual(baseline);
+  expect(reloadEngines).not.toHaveBeenCalled();
+});
+
+test("config update drops defaults for unregistered engines instead of failing", async () => {
+  const { config, app } = freshApp();
+
+  const response = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: { defaults: { fake: "fake-1", missing: "model-b" } },
+  });
+
+  expect(response.statusCode).toBe(200);
+  expect(response.json().defaults).toEqual({ fake: "fake-1" });
+  expect(config.read().defaults).toEqual({ fake: "fake-1" });
+});
+
+test("public config omits and purges defaults left by a removed provider", async () => {
+  const { config, app } = freshAppWithoutFake();
+  // "fake" is no longer registered: a persisted default from the removed provider.
+  config.update({ defaults: { fake: "fake-1" } });
+
+  const view = await app.inject({ method: "GET", url: "/config" });
+  expect(view.statusCode).toBe(200);
+  expect(view.json().defaults).toEqual({});
+
+  const saved = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: {
+      engines: {
+        lmstudio: { url: "http://127.0.0.1:4321/v1" },
+        openaiCompat: { url: "", apiKey: "" },
+      },
+      defaults: { fake: "fake-1" },
+    },
+  });
+
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toEqual({
+    lmstudio: { url: "http://127.0.0.1:4321/v1" },
+    openaiCompat: { url: "", apiKeyConfigured: false },
+    defaults: {},
+  });
+  expect(config.read().defaults).toEqual({});
+});
+
+test("bot routes patch allowlisted presentation fields, delete bots, and duplicate from source", async () => {
+  const { app } = freshApp();
+  const created = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Planner", engine: "fake", model: "fake-1", system: "stay focused" },
+  });
+  const bot = created.json();
+
+  const patched = await app.inject({
+    method: "PATCH",
+    url: `/bots/${bot.id}`,
+    payload: {
+      name: "Planner+",
+      model: "fake-2",
+      system: "be terse",
+      pinned: true,
+      unread: true,
+      hidden: true,
+      engine: "ignored",
+      id: "ignored",
+      createdAt: "ignored",
+    },
+  });
+
+  expect(patched.statusCode).toBe(200);
+  expect(patched.json()).toEqual({
+    id: bot.id,
+    name: "Planner+",
+    engine: "fake",
+    model: "fake-2",
+    system: "be terse",
+    createdAt: bot.createdAt,
+    pinned: true,
+    unread: true,
+    hidden: true,
+  });
+
+  const duplicate = await app.inject({ method: "POST", url: `/bots/${bot.id}/duplicate` });
+  expect(duplicate.statusCode).toBe(200);
+  expect(duplicate.json()).toMatchObject({
+    name: "Planner+ copy",
+    engine: "fake",
+    model: "fake-2",
+    system: "be terse",
+    pinned: false,
+    unread: false,
+    hidden: false,
+  });
+  expect(duplicate.json().id).not.toBe(bot.id);
+
+  const deleted = await app.inject({ method: "DELETE", url: `/bots/${bot.id}` });
+  expect(deleted.statusCode).toBe(200);
+  expect(deleted.json()).toEqual({ ok: true });
+
+  const missingPatch = await app.inject({
+    method: "PATCH",
+    url: "/bots/nope",
+    payload: { pinned: false },
+  });
+  expect(missingPatch.statusCode).toBe(404);
+
+  const missingDelete = await app.inject({ method: "DELETE", url: "/bots/nope" });
+  expect(missingDelete.statusCode).toBe(404);
+
+  const missingDuplicate = await app.inject({ method: "POST", url: "/bots/nope/duplicate" });
+  expect(missingDuplicate.statusCode).toBe(404);
+});
+
+test("duplicate rejects a stored bot whose engine is no longer registered", async () => {
+  const { app, store } = freshAppWithoutFake();
+  const source = store.createBot({
+    name: "Planner",
+    engine: "fake",
+    model: "fake-1",
+    system: "stay focused",
+  });
+
+  const duplicate = await app.inject({ method: "POST", url: `/bots/${source.id}/duplicate` });
+  expect(duplicate.statusCode).toBe(400);
+  expect(duplicate.json()).toEqual({ error: "unknown engine" });
+  expect(store.listBots()).toEqual([source]);
 });

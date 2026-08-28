@@ -88,6 +88,7 @@ export const fakeDriver: ProviderDriver<FakeConfig> = {
   models,
   async create(input: DriverCreateInput<FakeConfig>): Promise<ProviderInstance> {
     const adapter = createFakeAdapter();
+    let disposed = false;
     return {
       instanceId: input.instanceId,
       driverKind: "fake",
@@ -96,9 +97,12 @@ export const fakeDriver: ProviderDriver<FakeConfig> = {
       models,
       adapter,
       async snapshot(): Promise<ProviderSnapshot> {
-        return { state: "available", authenticated: true };
+        return disposed
+          ? { state: "unavailable", authenticated: false, reason: "disposed" }
+          : { state: "available", authenticated: true };
       },
       async dispose(): Promise<void> {
+        disposed = true;
         await adapter.stopAll();
       },
     };

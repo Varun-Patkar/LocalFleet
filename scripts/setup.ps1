@@ -4,6 +4,22 @@ $ErrorActionPreference = "Stop"
 
 Set-Location (Join-Path $PSScriptRoot "..")
 
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Command,
+        [Parameter(Mandatory = $true)]
+        [string]$FailureMessage
+    )
+
+    & $Command
+    if ($LASTEXITCODE -ne 0) {
+        throw $FailureMessage
+    }
+}
+
+try {
+
 Write-Host "==> Checking prerequisites"
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -33,13 +49,21 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "    docker ok"
 
 Write-Host "==> Installing dependencies"
-pnpm install
+Invoke-Native -Command { pnpm install } -FailureMessage "pnpm install failed."
 
 Write-Host "==> Building web bundle"
-pnpm build:web
+Invoke-Native -Command { pnpm build:web } -FailureMessage "pnpm build:web failed."
 
 Write-Host "==> Building desktop container image"
-docker build -t localfleet/xfce-desktop:mvp -f docker/Dockerfile .
+Invoke-Native -Command { docker build -t localfleet/xfce-desktop:mvp -f docker/Dockerfile . } -FailureMessage "docker build failed."
 
 Write-Host "==> Starting LocalFleet"
-pnpm start
+Invoke-Native -Command { pnpm start:detached } -FailureMessage "pnpm start:detached failed."
+
+} catch {
+    Write-Error ($_ | Out-String)
+    if ($env:LOCALFLEET_NONINTERACTIVE -ne "1") {
+        Read-Host "LocalFleet failed to start. Press Enter to close"
+    }
+    exit 1
+}

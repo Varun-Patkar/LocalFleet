@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./app.ts";
+import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
 import { Registry } from "./harness/registry.ts";
 import { EventBus } from "./harness/bus.ts";
@@ -19,7 +20,8 @@ test("serves index.html from web-dist at /", async () => {
   const bus = new EventBus();
   const reg = new Registry(bus);
   const store = openStore(dir);
-  const app = buildApp({ store, registry: reg, bus, webDist });
+  const config = openConfigStore(dir);
+  const app = buildApp({ store, registry: reg, bus, config, webDist });
   await app.ready();
 
   const res = await app.inject({ method: "GET", url: "/" });

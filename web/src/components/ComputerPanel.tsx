@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Play, Hand } from "lucide-react";
 
 export type ControlDriver = "user" | "bot";
 
@@ -28,19 +29,21 @@ export function ComputerPanel({ botId, api }: ComputerPanelProps) {
   }
 
   return (
-    <aside className="computer-panel">
+    <div className="computer-panel">
       {viewerUrl ? (
         <>
-          <button type="button" onClick={toggle}>
+          <button type="button" className="control-btn" onClick={toggle} aria-label={driver === "bot" ? "Take over" : "Give back"}>
+            <Hand size={16} aria-hidden="true" />
             {driver === "bot" ? "Take over" : "Give back"}
           </button>
-          <iframe title={`${botId} desktop`} src={viewerUrl} />
+          <iframe title={`${botId} desktop`} src={viewerUrl} className="computer-viewer" />
         </>
       ) : (
-        <button type="button" onClick={() => void start()}>
+        <button type="button" className="control-btn" onClick={() => void start()} aria-label="Start computer">
+          <Play size={16} aria-hidden="true" />
           Start computer
         </button>
       )}
-    </aside>
+    </div>
   );
 }

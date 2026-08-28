@@ -177,6 +177,14 @@ export interface EngineInstall {
   needsNode?: boolean;
 }
 
+export interface EngineDescription extends ProviderSnapshot {
+  engine: string;
+  displayName: string;
+  access: EngineAccess;
+  install?: EngineInstall;
+  models: ModelCatalog;
+}
+
 // ── driver SPI (a plain record, not a service) ──────────────────────────
 // `create` owns ALL per-instance state; two create calls share nothing.
 // Failures must reject, never throw synchronously — the registry downgrades
@@ -237,6 +245,8 @@ export interface ProviderDriver<Config = unknown> {
   decodeConfig(raw: unknown): Config;
   defaultConfig(): Config;
   readonly models: ModelCatalog;
+  probe?(config: Config, environment: Record<string, string>): Promise<ProviderSnapshot>;
+  loadModels?(config: Config, environment: Record<string, string>): Promise<ModelCatalog>;
   create(input: DriverCreateInput<Config>): Promise<ProviderInstance>;
 }
 

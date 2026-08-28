@@ -3,6 +3,11 @@ import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RuntimeEvent } from "@localfleet/shared";
+import { newEventId } from "@localfleet/shared";
+import {
+  type ConfigPatch,
+  type ConfigStore,
+} from "./config-store.ts";
 import type { Store } from "./store.ts";
 import type { Registry } from "./harness/registry.ts";
 import type { EventBus } from "./harness/bus.ts";
@@ -14,17 +19,151 @@ export interface AppDeps {
   store: Store;
   registry: Registry;
   bus: EventBus;
+  config: ConfigStore;
   containers?: ContainerManager;
   webDist?: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function badRequest(message: string): Error & { statusCode: 400 } {
+  const error = new Error(message) as Error & { statusCode: 400 };
+  error.statusCode = 400;
+  return error;
+}
+
+type BotPatch = Partial<Pick<Store["getBot"] extends (...args: any[]) => infer Result ? NonNullable<Result> : never,
+  "name" | "model" | "system" | "pinned" | "unread" | "hidden">>;
+
+function validateBotPatch(payload: unknown): BotPatch {
+  if (!isRecord(payload)) {
+    throw badRequest("bot update payload must be an object");
+  }
+
+  return {
+    ...(typeof payload.name === "string" ? { name: payload.name } : {}),
+    ...(typeof payload.model === "string" || payload.model === null ? { model: payload.model ?? undefined } : {}),
+    ...(typeof payload.system === "string" || payload.system === null ? { system: payload.system ?? undefined } : {}),
+    ...(typeof payload.pinned === "boolean" ? { pinned: payload.pinned } : {}),
+    ...(typeof payload.unread === "boolean" ? { unread: payload.unread } : {}),
+    ...(typeof payload.hidden === "boolean" ? { hidden: payload.hidden } : {}),
+  };
+}
+
+function validateConfigPatch(payload: unknown, registry: Registry): ConfigPatch {
+  if (!isRecord(payload)) {
+    throw badRequest("config update payload must be an object");
+  }
+
+  const patch: ConfigPatch = {};
+
+  if (payload.engines !== undefined) {
+    if (!isRecord(payload.engines)) {
+      throw badRequest("engines must be an object");
+    }
+
+    const enginesPatch: NonNullable<ConfigPatch["engines"]> = {};
+
+    if (payload.engines.lmstudio !== undefined) {
+      if (!isRecord(payload.engines.lmstudio)) {
+        throw badRequest("engines.lmstudio must be an object");
+      }
+      if (payload.engines.lmstudio.url !== undefined && typeof payload.engines.lmstudio.url !== "string") {
+        throw badRequest("engines.lmstudio.url must be a string");
+      }
+      enginesPatch.lmstudio = {};
+      if (payload.engines.lmstudio.url !== undefined) {
+        enginesPatch.lmstudio.url = payload.engines.lmstudio.url;
+      }
+    }
+
+    if (payload.engines.openaiCompat !== undefined) {
+      if (!isRecord(payload.engines.openaiCompat)) {
+        throw badRequest("engines.openaiCompat must be an object");
+      }
+      if (
+        payload.engines.openaiCompat.url !== undefined
+        && typeof payload.engines.openaiCompat.url !== "string"
+      ) {
+        throw badRequest("engines.openaiCompat.url must be a string");
+      }
+      if (
+        payload.engines.openaiCompat.apiKey !== undefined
+        && typeof payload.engines.openaiCompat.apiKey !== "string"
+      ) {
+        throw badRequest("engines.openaiCompat.apiKey must be a string");
+      }
+      enginesPatch.openaiCompat = {};
+      if (payload.engines.openaiCompat.url !== undefined) {
+        enginesPatch.openaiCompat.url = payload.engines.openaiCompat.url;
+      }
+      if (payload.engines.openaiCompat.apiKey !== undefined) {
+        enginesPatch.openaiCompat.apiKey = payload.engines.openaiCompat.apiKey;
+      }
+    }
+
+    patch.engines = enginesPatch;
+  }
+
+  if (payload.defaults !== undefined) {
+    if (!isRecord(payload.defaults)) {
+      throw badRequest("defaults must be an object");
+    }
+    const defaults: Record<string, string> = {};
+    for (const [engine, model] of Object.entries(payload.defaults)) {
+      if (typeof model !== "string") {
+        throw badRequest(`defaults.${engine} must be a string`);
+      }
+      // Defaults left behind by a removed provider are dropped, not rejected,
+      // so Settings can still save after an engine disappears.
+      if (registry.hasEngine(engine)) {
+        defaults[engine] = model;
+      }
+    }
+    patch.defaults = defaults;
+  }
+
+  return patch;
+}
+
+function registeredDefaults(defaults: Record<string, string>, registry: Registry): Record<string, string> {
+  return Object.fromEntries(Object.entries(defaults).filter(([engine]) => registry.hasEngine(engine)));
+}
+
+function publicConfigView(config: ConfigStore, registry: Registry) {
+  const view = config.publicView();
+  return { ...view, defaults: registeredDefaults(view.defaults, registry) };
+}
+
+function changedEngineKinds(current: ReturnType<ConfigStore["read"]>, patch: ConfigPatch): Set<string> {
+  const changed = new Set<string>();
+  if (patch.engines?.lmstudio?.url !== undefined && patch.engines.lmstudio.url !== current.engines.lmstudio.url) {
+    changed.add("lmstudio");
+  }
+  if (
+    patch.engines?.openaiCompat?.url !== undefined
+    && patch.engines.openaiCompat.url !== current.engines.openaiCompat.url
+  ) {
+    changed.add("openai-remote");
+  }
+  if (
+    patch.engines?.openaiCompat?.apiKey !== undefined
+    && patch.engines.openaiCompat.apiKey !== current.engines.openaiCompat.apiKey
+  ) {
+    changed.add("openai-remote");
+  }
+  return changed;
+}
+
 // Runs a single turn for a bot; shared by the HTTP route and the routine scheduler.
 export async function runTurn(
-  deps: Pick<AppDeps, "store" | "registry" | "containers">,
+  deps: Pick<AppDeps, "store" | "registry" | "bus" | "containers">,
   botId: string,
   text: string,
 ): Promise<{ turnId: string }> {
-  const { store, registry, containers } = deps;
+  const { store, registry, bus, containers } = deps;
   const bot = store.getBot(botId);
   if (!bot) throw new Error(`bot not found: ${botId}`);
   const instance = await registry.ensureInstance(bot.engine, botId);
@@ -32,6 +171,17 @@ export async function runTurn(
   // for this bot AND the human hasn't taken the wheel.
   const info = containers?.get(botId);
   const withComputer = info && getControl(botId) === "bot";
+  const userEvent: RuntimeEvent = {
+    eventId: newEventId(),
+    provider: bot.engine,
+    providerInstanceId: botId,
+    threadId: botId,
+    createdAt: new Date().toISOString(),
+    type: "item.completed",
+    itemType: "user_text",
+    text,
+  };
+  bus.emit(userEvent);
   const result = await instance.adapter.sendTurn({
     threadId: botId,
     text,
@@ -43,7 +193,7 @@ export async function runTurn(
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const { store, registry, bus, containers } = deps;
+  const { store, registry, bus, config, containers } = deps;
   const app = Fastify();
 
   // Persist every runtime event to its thread transcript exactly once.
@@ -73,22 +223,92 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   // to flush; kept as a safe no-op so the supervisor cleanup step is uniform.
   app.post("/admin/flush", async () => ({ ok: true }));
 
+  app.get("/engines", async () => registry.describeEngines());
+
+  app.get<{ Params: { engine: string } }>("/engines/:engine/models", async (req, reply) => {
+    try {
+      return await registry.refreshModels(req.params.engine);
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 404) {
+        return reply.code(404).send({ error: "engine not found" });
+      }
+      throw error;
+    }
+  });
+
+  app.get("/config", async () => publicConfigView(config, registry));
+
+  app.put<{ Body: unknown }>("/config", async (req, reply) => {
+    try {
+      const current = config.read();
+      const patch = validateConfigPatch(req.body, registry);
+      const changed = changedEngineKinds(current, patch);
+      if (patch.defaults) {
+        // Merge onto the stored map, then let the store authoritatively replace it
+        // so defaults for unregistered engines are purged from disk.
+        patch.defaults = registeredDefaults({ ...current.defaults, ...patch.defaults }, registry);
+      }
+      config.update(patch);
+      await registry.reloadEngines(changed);
+      return publicConfigView(config, registry);
+    } catch (error) {
+      const statusCode = (error as { statusCode?: number }).statusCode;
+      if (statusCode === 400 || statusCode === 404) {
+        return reply.code(statusCode).send({ error: error instanceof Error ? error.message : String(error) });
+      }
+      throw error;
+    }
+  });
+
   app.get("/bots", async () => store.listBots());
 
   app.post<{ Body: { name: string; engine: string; model?: string; system?: string } }>(
     "/bots",
-    async (req) => {
+    async (req, reply) => {
       const { name, engine, model, system } = req.body;
-      return store.createBot({ name, engine, model, system });
+      if (!registry.hasEngine(engine)) {
+        return reply.code(400).send({ error: "unknown engine" });
+      }
+      // An omitted model falls back to the engine default from Settings.
+      const resolvedModel = model || config.read().defaults[engine] || undefined;
+      return store.createBot({ name, engine, model: resolvedModel, system });
     },
   );
+
+  app.patch<{ Params: { botId: string }; Body: unknown }>("/bots/:botId", async (req, reply) => {
+    const current = store.getBot(req.params.botId);
+    if (!current) return reply.code(404).send({ error: "bot not found" });
+    const patch = validateBotPatch(req.body);
+    return store.updateBot(req.params.botId, patch);
+  });
+
+  app.delete<{ Params: { botId: string } }>("/bots/:botId", async (req, reply) => {
+    if (!store.deleteBot(req.params.botId)) {
+      return reply.code(404).send({ error: "bot not found" });
+    }
+    return { ok: true };
+  });
+
+  app.post<{ Params: { botId: string } }>("/bots/:botId/duplicate", async (req, reply) => {
+    const source = store.getBot(req.params.botId);
+    if (!source) return reply.code(404).send({ error: "bot not found" });
+    if (!registry.hasEngine(source.engine)) {
+      return reply.code(400).send({ error: "unknown engine" });
+    }
+    return store.createBot({
+      name: `${source.name} copy`,
+      engine: source.engine,
+      model: source.model,
+      system: source.system,
+    });
+  });
 
   app.post<{ Params: { botId: string }; Body: { text: string } }>(
     "/threads/:botId/turns",
     async (req, reply) => {
       const botId = req.params.botId;
       if (!store.getBot(botId)) return reply.code(404).send({ error: "bot not found" });
-      return runTurn({ store, registry, containers }, botId, req.body.text);
+      return runTurn({ store, registry, bus, containers }, botId, req.body.text);
     },
   );
 

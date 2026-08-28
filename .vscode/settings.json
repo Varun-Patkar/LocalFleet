@@ -1,0 +1,11 @@
+{
+  "files.exclude": {
+    "**/.research": true
+  },
+  "search.exclude": {
+    "**/.research": true
+  },
+  "files.watcherExclude": {
+    "**/.research/**": true
+  }
+}
