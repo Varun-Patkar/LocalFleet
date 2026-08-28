@@ -71,7 +71,8 @@ function spawnInvocation(config: GhcpConfig, mcpConfigPath: string | null): { cm
 }
 
 async function probeGhcp(config: GhcpConfig, environment: Record<string, string>): Promise<ProviderSnapshot> {
-  const client = spawnAcp(spawnInvocation(config, null).cmd, spawnInvocation(config, null).args, {
+  const { cmd, args } = spawnInvocation(config, null);
+  const client = spawnAcp(cmd, args, {
     cwd: homedir(),
     env: { ...process.env, ...environment },
   });
