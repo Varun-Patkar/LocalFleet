@@ -78,3 +78,17 @@ test("show works after markReady even if the lifecycle started hidden", () => {
   expect(window.focus).toHaveBeenCalledOnce();
   expect(lifecycle.state).toBe("ready");
 });
+
+test("show is a no-op after quit has begun", () => {
+  const window = createWindowPort({ isMinimized: true });
+  const lifecycle = createWindowLifecycle(window);
+
+  lifecycle.markReady();
+  lifecycle.beginQuit();
+  lifecycle.show();
+
+  expect(window.restore).not.toHaveBeenCalled();
+  expect(window.show).not.toHaveBeenCalled();
+  expect(window.focus).not.toHaveBeenCalled();
+  expect(lifecycle.state).toBe("quitting");
+});

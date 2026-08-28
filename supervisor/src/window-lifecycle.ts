@@ -31,7 +31,7 @@ export function createWindowLifecycle(window: WindowPort): WindowLifecycle {
       state = "ready";
     },
     show() {
-      if (state === "starting") {
+      if (state === "starting" || state === "quitting") {
         return;
       }
       if (window.isMinimized()) {

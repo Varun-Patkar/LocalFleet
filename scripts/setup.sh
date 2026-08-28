@@ -41,4 +41,4 @@ echo "==> Building desktop container image"
 docker build -t localfleet/xfce-desktop:mvp -f docker/Dockerfile .
 
 echo "==> Starting LocalFleet"
-pnpm start
+pnpm start:detached

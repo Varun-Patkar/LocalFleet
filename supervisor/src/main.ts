@@ -1,4 +1,6 @@
 import { app, Tray, Menu, shell, BrowserWindow, clipboard } from "electron";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HarnessProcess } from "./harness-process.ts";
@@ -9,12 +11,48 @@ import { createWindowLifecycle, type WindowLifecycle } from "./window-lifecycle.
 const here = dirname(fileURLToPath(import.meta.url));
 
 const HARNESS_PORT = 8799;
+const DATA_DIR = process.env.LOCALFLEET_DATA_DIR || resolve(homedir(), ".localfleet");
+const READY_PATH = resolve(DATA_DIR, "supervisor-ready.json");
 
 const harness = new HarnessProcess(HARNESS_PORT);
 let tray: Tray | undefined;
 let mainWindow: BrowserWindow | undefined;
 let lifecycle: WindowLifecycle | undefined;
 let exitPromise: Promise<void> | undefined;
+
+function clearStaleReadyFile(): void {
+  rmSync(`${READY_PATH}.tmp`, { force: true });
+  rmSync(READY_PATH, { force: true });
+}
+
+function writeReadyFile(): void {
+  mkdirSync(DATA_DIR, { recursive: true });
+  const tempPath = `${READY_PATH}.${process.pid}.tmp`;
+  writeFileSync(
+    tempPath,
+    JSON.stringify({
+      pid: process.pid,
+      port: HARNESS_PORT,
+      readyAt: new Date().toISOString(),
+    }),
+  );
+  renameSync(tempPath, READY_PATH);
+}
+
+function removeOwnedReadyFile(): void {
+  if (!existsSync(READY_PATH)) {
+    return;
+  }
+
+  try {
+    const parsed = JSON.parse(readFileSync(READY_PATH, "utf8")) as { pid?: unknown };
+    if (parsed.pid === process.pid) {
+      rmSync(READY_PATH, { force: true });
+    }
+  } catch {
+    rmSync(READY_PATH, { force: true });
+  }
+}
 
 function installExternalNavigationHandlers(window: BrowserWindow): void {
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -149,6 +187,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => lifecycle?.show());
   app.whenReady().then(async () => {
+    clearStaleReadyFile();
     await harness.start();
     tray = createTray();
     mainWindow = createMainWindow();
@@ -157,8 +196,13 @@ if (!app.requestSingleInstanceLock()) {
     const rendererReady = waitForMainWindowReady(mainWindow);
     await mainWindow.loadURL(APP_URL);
     await rendererReady;
+    writeReadyFile();
     lifecycle.markReady();
     lifecycle.show();
+  }).catch((error) => {
+    console.error("LocalFleet supervisor startup failed", error);
+    removeOwnedReadyFile();
+    void harness.stop().finally(() => app.exit(1));
   });
 }
 
@@ -207,6 +251,7 @@ async function performExit(): Promise<void> {
 
   tray?.destroy();
   tray = undefined;
+  removeOwnedReadyFile();
   await harness.stop();
   app.quit();
 }
