@@ -164,6 +164,43 @@ test("bot creation accepts registered fake engines and rejects unknown engines w
   expect(store.listBots()).toEqual([]);
 });
 
+test("bot creation applies the configured engine default only when no model is supplied", async () => {
+  const { app, config } = freshApp();
+  config.update({ defaults: { fake: "fake-1" } });
+
+  const implicit = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Implicit", engine: "fake" },
+  });
+  expect(implicit.statusCode).toBe(200);
+  expect(implicit.json()).toMatchObject({ model: "fake-1" });
+
+  const blank = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Blank", engine: "fake", model: "" },
+  });
+  expect(blank.json()).toMatchObject({ model: "fake-1" });
+
+  const explicit = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Explicit", engine: "fake", model: "chosen-model" },
+  });
+  expect(explicit.json()).toMatchObject({ model: "chosen-model" });
+});
+
+test("bot creation leaves the model unset when the engine has no configured default", async () => {
+  const { app } = freshApp();
+  const created = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Unset", engine: "fake" },
+  });
+  expect(created.json().model).toBeUndefined();
+});
+
 test("config update rejects malformed payloads and unknown default engines without mutating config", async () => {
   const { config, registry, app } = freshApp();
   config.update({

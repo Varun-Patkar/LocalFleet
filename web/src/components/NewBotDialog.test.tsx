@@ -92,17 +92,80 @@ test("Escape closes the dialog", () => {
   expect(onClose).toHaveBeenCalled();
 });
 
-test("falls back to built-in engines when discovery has not returned", () => {
+test("shows setup guidance and blocks creation when no engine is available", () => {
   useFleetStore.setState({ engines: [] });
   render(<NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />);
 
-  expect(screen.getByLabelText("Engine")).toHaveValue("lmstudio");
+  expect(screen.getByRole("status")).toHaveTextContent(/no providers are available/i);
+  expect(screen.queryByLabelText("Engine")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Model")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /create bot/i })).toBeDisabled();
 });
 
-test("fallback choices never include fake when engine discovery is empty", () => {
-  useFleetStore.setState({ engines: [] });
+test("omits engines that are not available", () => {
+  useFleetStore.setState({
+    engines: [
+      engine,
+      {
+        engine: "openai-remote",
+        displayName: "OpenAI Compatible",
+        access: "custom",
+        state: "unavailable",
+        reason: "Remote endpoint is not configured",
+        models: { default: "gpt-4o", options: [{ id: "gpt-4o", label: "GPT-4o" }] },
+      },
+    ],
+  });
   render(<NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />);
 
-  expect(screen.queryByRole("option", { name: /fake/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: "OpenAI Compatible" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: "GPT-4o" })).not.toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "LM Studio" })).toBeInTheDocument();
+});
+
+test("lists the models discovered for an available GitHub Copilot engine", () => {
+  useFleetStore.setState({
+    engines: [
+      {
+        engine: "ghcp",
+        displayName: "GitHub Copilot",
+        access: "subscription",
+        state: "available",
+        models: {
+          default: "claude-sonnet-5",
+          options: [
+            { id: "gpt-5", label: "GPT-5" },
+            { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
+          ],
+        },
+      },
+    ],
+  });
+  render(<NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />);
+
+  expect(screen.getByLabelText("Engine")).toHaveValue("ghcp");
+  expect(screen.getByRole("option", { name: "GPT-5" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Claude Sonnet 5" })).toBeInTheDocument();
+});
+
+test("reselects the first available engine and clears the model when the selection disappears", () => {
+  const ghcp: EngineDescription = {
+    engine: "ghcp",
+    displayName: "GitHub Copilot",
+    access: "subscription",
+    state: "available",
+    models: { default: "gpt-5", options: [{ id: "gpt-5", label: "GPT-5" }] },
+  };
+  useFleetStore.setState({ engines: [engine, ghcp] });
+  render(<NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />);
+
+  fireEvent.change(screen.getByLabelText("Model"), { target: { value: "m2" } });
+  expect(screen.getByLabelText("Model")).toHaveValue("m2");
+
+  act(() => {
+    useFleetStore.setState({ engines: [{ ...engine, state: "unavailable" }, ghcp] });
+  });
+
+  expect(screen.getByLabelText("Engine")).toHaveValue("ghcp");
+  expect(screen.getByLabelText("Model")).toHaveValue("");
 });

@@ -28,6 +28,34 @@ export function resolvePlatform(): "win32" | "darwin" | "linux" {
   return "linux";
 }
 
+/** Default-model picker for one provider. Renders nothing until that engine
+ * has reported at least one model. */
+function ProviderDefaultModel({
+  engine,
+  value,
+  onChange,
+}: {
+  engine: EngineDescription;
+  value: string;
+  onChange: (model: string) => void;
+}) {
+  if (engine.models.options.length === 0) return null;
+  const id = `${engine.engine}-default-model`;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{engine.displayName} default model</label>
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">— unset —</option>
+        {engine.models.options.map((opt) => (
+          <option key={opt.id} value={opt.id}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsProps) {
   const doputConfig = api?.putConfig ?? apiPutConfig;
 
@@ -96,6 +124,10 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
 
   const ghcpEngine = storeEngines.find((e) => e.engine === "ghcp");
   const lmstudioEngine = storeEngines.find((e) => e.engine === "lmstudio");
+  const openaiEngine = storeEngines.find((e) => e.engine === "openai-remote");
+
+  const setDefault = (engine: string, model: string) =>
+    setDefaults((prev) => ({ ...prev, [engine]: model }));
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="settings-modal">
@@ -138,29 +170,22 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
                   onChange={(e) => setLmstudioUrl(e.target.value)}
                 />
               </div>
-              {lmstudioEngine && lmstudioEngine.models.options.length > 0 && (
-                <div className="field">
-                  <label htmlFor="lmstudio-default-model">LM Studio default model</label>
-                  <select
-                    id="lmstudio-default-model"
-                    value={defaults["lmstudio"] ?? ""}
-                    onChange={(e) =>
-                      setDefaults((prev) => ({ ...prev, lmstudio: e.target.value }))
-                    }
-                  >
-                    <option value="">— unset —</option>
-                    {lmstudioEngine.models.options.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {lmstudioEngine && (
+                <ProviderDefaultModel
+                  engine={lmstudioEngine}
+                  value={defaults["lmstudio"] ?? ""}
+                  onChange={(model) => setDefault("lmstudio", model)}
+                />
               )}
             </section>
 
             <section ref={(el) => { sectionRefs.current["openai-remote"] = el; }}>
               <h3>OpenAI Compatible</h3>
+              {openaiEngine && (
+                <span className={`badge ${openaiEngine.state}`} data-testid="openai-remote-state">
+                  {openaiEngine.state}
+                </span>
+              )}
               <div className="field">
                 <label htmlFor="openai-url">OpenAI Compatible URL</label>
                 <input
@@ -188,6 +213,13 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
                   <span className="badge configured">configured</span>
                 )}
               </div>
+              {openaiEngine && (
+                <ProviderDefaultModel
+                  engine={openaiEngine}
+                  value={defaults["openai-remote"] ?? ""}
+                  onChange={(model) => setDefault("openai-remote", model)}
+                />
+              )}
             </section>
 
             {ghcpEngine && (
@@ -197,6 +229,11 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
                 {ghcpEngine.version && (
                   <span className="version">Version: {ghcpEngine.version}</span>
                 )}
+                <ProviderDefaultModel
+                  engine={ghcpEngine}
+                  value={defaults["ghcp"] ?? ""}
+                  onChange={(model) => setDefault("ghcp", model)}
+                />
                 {(ghcpEngine.install?.command || ghcpEngine.install?.signInCommand || ghcpEngine.install?.docsUrl) && (
                   <div className="action-cluster">
                     {ghcpEngine.install?.command && (

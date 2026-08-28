@@ -813,6 +813,16 @@ body {
   font-size: 13px;
 }
 
+.editor-empty {
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .editor-actions {
   display: flex;
   gap: 8px;

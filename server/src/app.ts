@@ -255,7 +255,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (!registry.hasEngine(engine)) {
         return reply.code(400).send({ error: "unknown engine" });
       }
-      return store.createBot({ name, engine, model, system });
+      // An omitted model falls back to the engine default from Settings.
+      const resolvedModel = model || config.read().defaults[engine] || undefined;
+      return store.createBot({ name, engine, model: resolvedModel, system });
     },
   );
 

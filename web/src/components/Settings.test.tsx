@@ -1,5 +1,5 @@
 import { test, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent, act, cleanup } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act, cleanup, within } from "@testing-library/react";
 import { Settings, resolvePlatform } from "./Settings.tsx";
 import { useFleetStore } from "../store.ts";
 import type { EngineDescription } from "@localfleet/shared";
@@ -255,6 +255,95 @@ test("copy sign-in button sends exact 'copilot login' to clipboard", async () =>
   });
 
   expect(written).toEqual(["copilot login"]);
+});
+
+test("renders default model selects for OpenAI Compatible and GitHub Copilot", async () => {
+  useFleetStore.setState({
+    engines: [
+      lmstudioEngine,
+      {
+        ...openaiCompatEngine,
+        models: {
+          default: "gpt-4o",
+          options: [
+            { id: "gpt-4o", label: "GPT-4o" },
+            { id: "o4-mini", label: "o4 mini" },
+          ],
+        },
+      },
+      {
+        ...ghcpEngine,
+        models: {
+          default: "claude-sonnet-5",
+          options: [
+            { id: "gpt-5", label: "GPT-5" },
+            { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
+          ],
+        },
+      },
+    ],
+    config: sampleConfig,
+  });
+  render(<Settings onClose={vi.fn()} api={makeApi()} />);
+
+  await waitFor(() => {
+    expect(
+      screen.getByRole("combobox", { name: /openai compatible default model/i }),
+    ).toBeInTheDocument();
+  });
+  const openaiSelect = screen.getByRole("combobox", { name: /openai compatible default model/i });
+  expect(within(openaiSelect).getByRole("option", { name: "o4 mini" })).toBeInTheDocument();
+
+  const ghcpSelect = screen.getByRole("combobox", { name: /github copilot default model/i });
+  expect(within(ghcpSelect).getByRole("option", { name: "GPT-5" })).toBeInTheDocument();
+  expect(within(ghcpSelect).getByRole("option", { name: "Claude Sonnet 5" })).toBeInTheDocument();
+});
+
+test("hides the OpenAI Compatible default select until models are discovered", async () => {
+  useFleetStore.setState({
+    engines: [
+      lmstudioEngine,
+      { ...openaiCompatEngine, state: "unavailable", models: { default: "", options: [] } },
+      ghcpEngine,
+    ],
+    config: sampleConfig,
+  });
+  render(<Settings onClose={vi.fn()} api={makeApi()} />);
+
+  await waitFor(() => screen.getByLabelText(/api key/i));
+  expect(
+    screen.queryByRole("combobox", { name: /openai compatible default model/i }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByTestId("openai-remote-state")).toHaveTextContent("unavailable");
+});
+
+test("saving persists the chosen provider defaults", async () => {
+  const api = makeApi();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => [lmstudioEngine, openaiCompatEngine, ghcpEngine] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sampleConfig }) as typeof fetch,
+  );
+  render(<Settings onClose={vi.fn()} api={api} />);
+  await waitFor(() => screen.getByRole("combobox", { name: /github copilot default model/i }));
+
+  fireEvent.change(screen.getByRole("combobox", { name: /github copilot default model/i }), {
+    target: { value: "gpt-4o" },
+  });
+  fireEvent.change(screen.getByRole("combobox", { name: /openai compatible default model/i }), {
+    target: { value: "gpt-4o" },
+  });
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+  });
+
+  expect(api.putConfig).toHaveBeenCalledWith(
+    expect.objectContaining({
+      defaults: { lmstudio: "llama3", ghcp: "gpt-4o", "openai-remote": "gpt-4o" },
+    }),
+  );
 });
 
 test("resolvePlatform returns win32 for Windows userAgentData", () => {

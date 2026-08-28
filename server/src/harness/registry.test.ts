@@ -1,6 +1,8 @@
 import { test, expect } from "vitest";
 import { Registry } from "./registry.ts";
 import { fakeDriver } from "../drivers/fake.ts";
+import { ghcpDriver } from "../drivers/ghcp.ts";
+import { fakeCopilotCommand } from "../testing/fake-copilot.ts";
 import { EventBus } from "./bus.ts";
 
 test("registers driver and creates instance", async () => {
@@ -55,5 +57,44 @@ test("degrades only the failing engine during describe", async () => {
   await expect(reg.describeEngines()).resolves.toEqual([
     expect.objectContaining({ engine: "fake", state: "available" }),
     expect.objectContaining({ engine: "broken", state: "unavailable", reason: "probe failed" }),
+  ]);
+});
+
+test("describeEngines surfaces the discovered ghcp catalog while available", async () => {
+  const command = fakeCopilotCommand({
+    sessionModels: {
+      availableModels: [
+        { modelId: "gpt-5", name: "GPT-5" },
+        { modelId: "claude-sonnet-5", name: "Claude Sonnet 5" },
+      ],
+      currentModelId: "claude-sonnet-5",
+    },
+  });
+  const reg = new Registry(new EventBus(), () => ({ command }));
+  reg.register(ghcpDriver);
+
+  await expect(reg.describeEngines()).resolves.toEqual([
+    expect.objectContaining({
+      engine: "ghcp",
+      state: "available",
+      models: {
+        default: "claude-sonnet-5",
+        options: [
+          { id: "gpt-5", label: "GPT-5" },
+          { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
+        ],
+      },
+    }),
+  ]);
+
+  await expect(reg.refreshModels("ghcp")).resolves.toMatchObject({ default: "claude-sonnet-5" });
+});
+
+test("describeEngines falls back to the static ghcp catalog when discovery fails", async () => {
+  const reg = new Registry(new EventBus(), () => ({ command: fakeCopilotCommand({ initialize: "fail" }) }));
+  reg.register(ghcpDriver);
+
+  await expect(reg.describeEngines()).resolves.toEqual([
+    expect.objectContaining({ engine: "ghcp", state: "unavailable", models: ghcpDriver.models }),
   ]);
 });

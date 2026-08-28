@@ -16,6 +16,7 @@ import { join } from "node:path";
 import {
   newEventId,
   newId,
+  ProviderError,
   type DriverCreateInput,
   type ModelCatalog,
   type ProviderAdapter,
@@ -43,6 +44,11 @@ const DEFAULT_MODELS: ModelCatalog = {
   default: "gpt-5",
   options: [{ id: "gpt-5", label: "GPT-5" }],
 };
+
+// The Copilot CLI has no model-list command; the authoritative catalog is the
+// `models` block ACP returns from `session/new`.
+const CATALOG_HELP =
+  "GitHub Copilot did not return a model catalog. Check that the Copilot CLI is installed and signed in (run `copilot login`), then retry.";
 
 export interface GhcpConfig {
   command?: string;
@@ -184,6 +190,59 @@ async function probeGhcp(config: GhcpConfig, environment: Record<string, string>
   }
 }
 
+/** Turn an ACP `session/new` `models` block into a ModelCatalog. */
+function parseSessionModels(models: unknown): ModelCatalog {
+  const block = (models ?? {}) as { availableModels?: unknown; currentModelId?: unknown };
+  const rows = Array.isArray(block.availableModels) ? block.availableModels : null;
+  if (!rows) throw new ProviderError("model_catalog_outage", CATALOG_HELP);
+
+  const seen = new Set<string>();
+  const options: ModelCatalog["options"] = [];
+  for (const row of rows) {
+    const record = (row ?? {}) as { modelId?: unknown; name?: unknown };
+    const id = typeof record.modelId === "string" ? record.modelId.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = typeof record.name === "string" ? record.name.trim() : "";
+    options.push({ id, label: name || id });
+  }
+  if (options.length === 0) throw new ProviderError("model_catalog_outage", CATALOG_HELP);
+
+  const current = typeof block.currentModelId === "string" ? block.currentModelId.trim() : "";
+  return { default: seen.has(current) ? current : options[0].id, options };
+}
+
+async function loadGhcpModels(
+  config: GhcpConfig,
+  environment: Record<string, string>,
+): Promise<ModelCatalog> {
+  const { cmd, args } = acpInvocation(config, { threadId: "catalog", text: "" }, null);
+  const client = spawnAcp(cmd, args, {
+    cwd: homedir(),
+    env: { ...process.env, ...environment },
+  });
+  try {
+    await client.request(
+      "initialize",
+      { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } } },
+      INIT_TIMEOUT,
+    );
+    const session = await client.request(
+      "session/new",
+      { cwd: homedir(), mcpServers: [] },
+      NEW_SESSION_TIMEOUT,
+    );
+    return parseSessionModels((session ?? {}).models);
+  } catch (error) {
+    if (error instanceof ProviderError) throw error;
+    throw new ProviderError("model_catalog_outage", `${CATALOG_HELP} (${errorMessage(error)})`, {
+      cause: error,
+    });
+  } finally {
+    client.dispose();
+  }
+}
+
 /** Build a temp MCP config JSON from a turn's integrations for #3889's
  * `--additional-mcp-config`. Returns null when the turn carries none. */
 function writeAdditionalMcpConfig(turn: SendTurnInput): string | null {
@@ -251,6 +310,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
   defaultConfig: () => decodeConfig({}),
   models: DEFAULT_MODELS,
   probe: probeGhcp,
+  loadModels: loadGhcpModels,
 
   async create(input: DriverCreateInput<GhcpConfig>): Promise<ProviderInstance> {
     const config = decodeConfig(input.config);

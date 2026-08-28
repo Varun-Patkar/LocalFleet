@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test, expect } from "vitest";
 import { ghcpDriver } from "./ghcp.ts";
 import { fakeCopilotCommand } from "../testing/fake-copilot.ts";
-import type { RuntimeEvent } from "@localfleet/shared";
+import { ProviderError, type RuntimeEvent } from "@localfleet/shared";
 
 function makeArgvPath(): string {
   const dir = mkdtempSync(join(tmpdir(), "ghcp-argv-"));
@@ -18,6 +18,24 @@ function readInvocations(path: string): string[][] {
     .split(/\r?\n/)
     .filter(Boolean)
     .map((line) => JSON.parse(line) as string[]);
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Disposal kills the tree asynchronously (taskkill on Windows), so poll. */
+async function expectExited(pid: number, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (isAlive(pid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(isAlive(pid)).toBe(false);
 }
 
 async function waitForCompletion(inst: Awaited<ReturnType<typeof ghcpDriver.create>>, threadId: string): Promise<RuntimeEvent[]> {
@@ -159,6 +177,102 @@ test("does not classify post-prompt not found errors as setup or trigger fallbac
   expect(error?.setup).not.toBe(true);
   expect(events.some((event) => event.type === "turn.completed" && !event.ok)).toBe(true);
   await inst.dispose();
+});
+
+test("loadModels reads the ACP session catalog and honours currentModelId", async () => {
+  const catalog = await ghcpDriver.loadModels!(
+    {
+      command: fakeCopilotCommand({
+        sessionModels: {
+          availableModels: [
+            { modelId: "gpt-5", name: "GPT-5", description: "fast" },
+            { modelId: "claude-sonnet-5", name: "Claude Sonnet 5", description: "balanced" },
+          ],
+          currentModelId: "claude-sonnet-5",
+        },
+      }),
+    },
+    {},
+  );
+
+  expect(catalog).toEqual({
+    default: "claude-sonnet-5",
+    options: [
+      { id: "gpt-5", label: "GPT-5" },
+      { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
+    ],
+  });
+});
+
+test("loadModels dedupes ids, skips invalid rows, and falls back to the first option", async () => {
+  const catalog = await ghcpDriver.loadModels!(
+    {
+      command: fakeCopilotCommand({
+        sessionModels: {
+          availableModels: [
+            { modelId: "", name: "Blank" },
+            { modelId: 42, name: "Numeric" },
+            { modelId: "gpt-5", name: "GPT-5" },
+            { modelId: "gpt-5", name: "Duplicate GPT-5" },
+            { modelId: "claude-sonnet-5", name: "   " },
+          ],
+          currentModelId: "not-in-catalog",
+        },
+      }),
+    },
+    {},
+  );
+
+  expect(catalog).toEqual({
+    default: "gpt-5",
+    options: [
+      { id: "gpt-5", label: "GPT-5" },
+      { id: "claude-sonnet-5", label: "claude-sonnet-5" },
+    ],
+  });
+});
+
+test.each([
+  ["missing", undefined],
+  ["empty", { availableModels: [], currentModelId: "gpt-5" }],
+  ["malformed", { availableModels: "nope" }],
+])("loadModels raises model_catalog_outage for a %s catalog", async (_label, sessionModels) => {
+  const error = await ghcpDriver
+    .loadModels!({ command: fakeCopilotCommand({ sessionModels }) }, {})
+    .then(() => null, (e: unknown) => e);
+
+  expect(error).toBeInstanceOf(ProviderError);
+  expect((error as ProviderError).code).toBe("model_catalog_outage");
+  expect((error as ProviderError).message).toMatch(/copilot login/i);
+});
+
+test("loadModels raises model_catalog_outage when the handshake fails", async () => {
+  const error = await ghcpDriver
+    .loadModels!({ command: fakeCopilotCommand({ initialize: "fail" }) }, {})
+    .then(() => null, (e: unknown) => e);
+
+  expect(error).toBeInstanceOf(ProviderError);
+  expect((error as ProviderError).code).toBe("model_catalog_outage");
+});
+
+test("loadModels disposes the ACP child on success and on failure", async () => {
+  const pidPath = makeArgvPath();
+  await ghcpDriver.loadModels!(
+    {
+      command: fakeCopilotCommand({
+        pidPath,
+        sessionModels: { availableModels: [{ modelId: "gpt-5", name: "GPT-5" }], currentModelId: "gpt-5" },
+      }),
+    },
+    {},
+  );
+  await ghcpDriver
+    .loadModels!({ command: fakeCopilotCommand({ pidPath }) }, {})
+    .catch(() => undefined);
+
+  const pids = readFileSync(pidPath, "utf8").split(/\r?\n/).filter(Boolean).map(Number);
+  expect(pids).toHaveLength(2);
+  for (const pid of pids) await expectExited(pid);
 });
 
 test("marks missing CLI as a setup error", async () => {

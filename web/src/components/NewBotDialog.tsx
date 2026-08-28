@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Bot, CreateBotInput } from "../api.ts";
 import { useFleetStore } from "../store.ts";
 
@@ -8,19 +8,13 @@ export interface NewBotDialogProps {
   actions?: { createBotAction?(input: CreateBotInput): Promise<Bot> };
 }
 
-// Used only when engine discovery has not returned yet, so the dialog still
-// offers the built-in drivers instead of an empty select.
-const FALLBACK_ENGINES = [
-  { engine: "lmstudio", displayName: "LM Studio" },
-  { engine: "ghcp", displayName: "GitHub Copilot" },
-];
-
 export function NewBotDialog({ onClose, onCreated, actions }: NewBotDialogProps) {
   const engines = useFleetStore((s) => s.engines);
   const storeCreate = useFleetStore((s) => s.createBotAction);
   const doCreate = actions?.createBotAction ?? storeCreate;
 
-  const choices = engines.length > 0 ? engines : FALLBACK_ENGINES;
+  // Only engines the harness has actually detected can back a new bot.
+  const choices = useMemo(() => engines.filter((e) => e.state === "available"), [engines]);
   const [name, setName] = useState("");
   const [engine, setEngine] = useState(choices[0]?.engine ?? "");
   const [model, setModel] = useState("");
@@ -28,12 +22,27 @@ export function NewBotDialog({ onClose, onCreated, actions }: NewBotDialogProps)
   const [saving, setSaving] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
 
-  const selected = engines.find((e) => e.engine === engine);
+  const selected = choices.find((e) => e.engine === engine);
   const modelOptions = selected?.models.options ?? [];
 
   useEffect(() => {
     nameRef.current?.focus();
   }, []);
+
+  // A refresh can retire the selected engine; fall back to the first available.
+  useEffect(() => {
+    if (choices.length === 0) {
+      if (engine !== "") {
+        setEngine("");
+        setModel("");
+      }
+      return;
+    }
+    if (!choices.some((c) => c.engine === engine)) {
+      setEngine(choices[0].engine);
+      setModel("");
+    }
+  }, [choices, engine]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -48,6 +57,10 @@ export function NewBotDialog({ onClose, onCreated, actions }: NewBotDialogProps)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!engine) {
+      setError("No provider is available yet.");
+      return;
+    }
     const trimmed = name.trim();
     if (!trimmed) {
       setError("Name is required.");
@@ -79,6 +92,13 @@ export function NewBotDialog({ onClose, onCreated, actions }: NewBotDialogProps)
 
         {error && <div role="alert" className="editor-error">{error}</div>}
 
+        {choices.length === 0 && (
+          <div role="status" className="editor-empty">
+            No providers are available yet. Open Settings to configure LM Studio, an
+            OpenAI-compatible endpoint, or install and sign in to the GitHub Copilot CLI.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit}>
           <label>
             Name
@@ -90,18 +110,20 @@ export function NewBotDialog({ onClose, onCreated, actions }: NewBotDialogProps)
             />
           </label>
 
-          <label>
-            Engine
-            <select
-              aria-label="Engine"
-              value={engine}
-              onChange={(e) => { setEngine(e.target.value); setModel(""); }}
-            >
-              {choices.map((c) => (
-                <option key={c.engine} value={c.engine}>{c.displayName}</option>
-              ))}
-            </select>
-          </label>
+          {choices.length > 0 && (
+            <label>
+              Engine
+              <select
+                aria-label="Engine"
+                value={engine}
+                onChange={(e) => { setEngine(e.target.value); setModel(""); }}
+              >
+                {choices.map((c) => (
+                  <option key={c.engine} value={c.engine}>{c.displayName}</option>
+                ))}
+              </select>
+            </label>
+          )}
 
           {modelOptions.length > 0 && (
             <label>
@@ -117,7 +139,9 @@ export function NewBotDialog({ onClose, onCreated, actions }: NewBotDialogProps)
 
           <div className="editor-actions">
             <button type="button" onClick={onClose}>Cancel</button>
-            <button type="submit" disabled={saving}>{saving ? "Creating…" : "Create bot"}</button>
+            <button type="submit" disabled={saving || choices.length === 0}>
+              {saving ? "Creating…" : "Create bot"}
+            </button>
           </div>
         </form>
       </div>

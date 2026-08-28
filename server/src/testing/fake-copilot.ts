@@ -11,6 +11,11 @@ export interface FakeCopilotOptions {
   prompt?: "ok" | "failNotFound";
   fallbackText?: string;
   argvPath?: string;
+  /** Verbatim `models` object attached to the `session/new` result. Omit to
+   * model a CLI that reports no catalog at all. */
+  sessionModels?: unknown;
+  /** File the child writes its pid to, so tests can assert disposal. */
+  pidPath?: string;
 }
 
 function makeFakeScript(options: FakeCopilotOptions): string {
@@ -24,6 +29,8 @@ const initializeMode = ${JSON.stringify(options.initialize ?? "ok")};
 const promptMode = ${JSON.stringify(options.prompt ?? "ok")};
 const fallbackText = ${JSON.stringify(options.fallbackText ?? "fallback ok")};
 const argvPath = ${JSON.stringify(options.argvPath ?? null)};
+const sessionModels = ${JSON.stringify(options.sessionModels ?? null)};
+const pidPath = ${JSON.stringify(options.pidPath ?? null)};
 
 function recordArgv() {
   if (!argvPath) return;
@@ -31,6 +38,7 @@ function recordArgv() {
 }
 
 recordArgv();
+if (pidPath) appendFileSync(pidPath, String(process.pid) + "\\n", "utf8");
 
 // Report the process-level --additional-mcp-config (#3889) this child was
 // spawned with, so tests can prove a respawn happened with new integrations.
@@ -98,7 +106,9 @@ function handle(msg) {
     return;
   }
   if (msg.method === "session/new") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "fake-session-1" } });
+    const result = { sessionId: "fake-session-1" };
+    if (sessionModels !== null) result.models = sessionModels;
+    send({ jsonrpc: "2.0", id: msg.id, result });
     return;
   }
   if (msg.method === "session/prompt") {
