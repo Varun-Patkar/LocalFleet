@@ -34,6 +34,24 @@ function badRequest(message: string): Error & { statusCode: 400 } {
   return error;
 }
 
+type BotPatch = Partial<Pick<Store["getBot"] extends (...args: any[]) => infer Result ? NonNullable<Result> : never,
+  "name" | "model" | "system" | "pinned" | "unread" | "hidden">>;
+
+function validateBotPatch(payload: unknown): BotPatch {
+  if (!isRecord(payload)) {
+    throw badRequest("bot update payload must be an object");
+  }
+
+  return {
+    ...(typeof payload.name === "string" ? { name: payload.name } : {}),
+    ...(typeof payload.model === "string" || payload.model === null ? { model: payload.model ?? undefined } : {}),
+    ...(typeof payload.system === "string" || payload.system === null ? { system: payload.system ?? undefined } : {}),
+    ...(typeof payload.pinned === "boolean" ? { pinned: payload.pinned } : {}),
+    ...(typeof payload.unread === "boolean" ? { unread: payload.unread } : {}),
+    ...(typeof payload.hidden === "boolean" ? { hidden: payload.hidden } : {}),
+  };
+}
+
 function validateConfigPatch(payload: unknown, registry: Registry): ConfigPatch {
   if (!isRecord(payload)) {
     throw badRequest("config update payload must be an object");
@@ -237,6 +255,31 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return store.createBot({ name, engine, model, system });
     },
   );
+
+  app.patch<{ Params: { botId: string }; Body: unknown }>("/bots/:botId", async (req, reply) => {
+    const current = store.getBot(req.params.botId);
+    if (!current) return reply.code(404).send({ error: "bot not found" });
+    const patch = validateBotPatch(req.body);
+    return store.updateBot(req.params.botId, patch);
+  });
+
+  app.delete<{ Params: { botId: string } }>("/bots/:botId", async (req, reply) => {
+    if (!store.deleteBot(req.params.botId)) {
+      return reply.code(404).send({ error: "bot not found" });
+    }
+    return { ok: true };
+  });
+
+  app.post<{ Params: { botId: string } }>("/bots/:botId/duplicate", async (req, reply) => {
+    const source = store.getBot(req.params.botId);
+    if (!source) return reply.code(404).send({ error: "bot not found" });
+    return store.createBot({
+      name: `${source.name} copy`,
+      engine: source.engine,
+      model: source.model,
+      system: source.system,
+    });
+  });
 
   app.post<{ Params: { botId: string }; Body: { text: string } }>(
     "/threads/:botId/turns",

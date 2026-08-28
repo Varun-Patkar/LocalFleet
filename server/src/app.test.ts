@@ -88,6 +88,10 @@ test("engines endpoints describe engines and refresh an engine model catalog", a
   expect(models.statusCode).toBe(200);
   expect(models.json()).toEqual({ default: "fake-1", options: [{ id: "fake-1", label: "Fake" }] });
   expect(refreshModels).toHaveBeenCalledWith("fake");
+
+  const unknown = await app.inject({ method: "GET", url: "/engines/nonexistent/models" });
+  expect(unknown.statusCode).toBe(404);
+  expect(unknown.json()).toEqual({ error: "engine not found" });
 });
 
 test("config endpoints redact secrets, persist updates, and reload only changed engines", async () => {
@@ -149,4 +153,73 @@ test("config update rejects malformed payloads and unknown default engines witho
   expect(unknownEngine.statusCode).toBe(404);
   expect(config.read()).toEqual(baseline);
   expect(reloadEngines).not.toHaveBeenCalled();
+});
+
+test("bot routes patch allowlisted presentation fields, delete bots, and duplicate from source", async () => {
+  const { app } = freshApp();
+  const created = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Planner", engine: "fake", model: "fake-1", system: "stay focused" },
+  });
+  const bot = created.json();
+
+  const patched = await app.inject({
+    method: "PATCH",
+    url: `/bots/${bot.id}`,
+    payload: {
+      name: "Planner+",
+      model: "fake-2",
+      system: "be terse",
+      pinned: true,
+      unread: true,
+      hidden: true,
+      engine: "ignored",
+      id: "ignored",
+      createdAt: "ignored",
+    },
+  });
+
+  expect(patched.statusCode).toBe(200);
+  expect(patched.json()).toEqual({
+    id: bot.id,
+    name: "Planner+",
+    engine: "fake",
+    model: "fake-2",
+    system: "be terse",
+    createdAt: bot.createdAt,
+    pinned: true,
+    unread: true,
+    hidden: true,
+  });
+
+  const duplicate = await app.inject({ method: "POST", url: `/bots/${bot.id}/duplicate` });
+  expect(duplicate.statusCode).toBe(200);
+  expect(duplicate.json()).toMatchObject({
+    name: "Planner+ copy",
+    engine: "fake",
+    model: "fake-2",
+    system: "be terse",
+    pinned: false,
+    unread: false,
+    hidden: false,
+  });
+  expect(duplicate.json().id).not.toBe(bot.id);
+
+  const deleted = await app.inject({ method: "DELETE", url: `/bots/${bot.id}` });
+  expect(deleted.statusCode).toBe(200);
+  expect(deleted.json()).toEqual({ ok: true });
+
+  const missingPatch = await app.inject({
+    method: "PATCH",
+    url: "/bots/nope",
+    payload: { pinned: false },
+  });
+  expect(missingPatch.statusCode).toBe(404);
+
+  const missingDelete = await app.inject({ method: "DELETE", url: "/bots/nope" });
+  expect(missingDelete.statusCode).toBe(404);
+
+  const missingDuplicate = await app.inject({ method: "POST", url: "/bots/nope/duplicate" });
+  expect(missingDuplicate.statusCode).toBe(404);
 });

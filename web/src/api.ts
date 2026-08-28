@@ -7,6 +7,9 @@ export interface Bot {
   model?: string;
   system?: string;
   createdAt: string;
+  pinned: boolean;
+  unread: boolean;
+  hidden: boolean;
 }
 
 export interface CreateBotInput {
@@ -16,23 +19,43 @@ export interface CreateBotInput {
   system?: string;
 }
 
+export type BotPatch = Partial<Pick<Bot, "name" | "model" | "system" | "pinned" | "unread" | "hidden">>;
+
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return (await res.json()) as T;
 }
 
+async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
+  return json<T>(await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+}
+
+async function requestBot(url: string, method = "GET", body?: unknown): Promise<Bot> {
+  return request<Bot>(url, method, body);
+}
+
 export async function listBots(): Promise<Bot[]> {
-  return json<Bot[]>(await fetch("/bots"));
+  return request<Bot[]>("/bots");
 }
 
 export async function createBot(input: CreateBotInput): Promise<Bot> {
-  return json<Bot>(
-    await fetch("/bots", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-  );
+  return requestBot("/bots", "POST", input);
+}
+
+export async function patchBot(id: string, patch: BotPatch): Promise<Bot> {
+  return requestBot(`/bots/${encodeURIComponent(id)}`, "PATCH", patch);
+}
+
+export async function deleteBot(id: string): Promise<{ ok: true }> {
+  return request<{ ok: true }>(`/bots/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export async function duplicateBot(id: string): Promise<Bot> {
+  return requestBot(`/bots/${encodeURIComponent(id)}/duplicate`, "POST");
 }
 
 export async function sendTurn(botId: string, text: string): Promise<{ turnId: string }> {
