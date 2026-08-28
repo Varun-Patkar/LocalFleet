@@ -1,5 +1,5 @@
 import { test, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act, cleanup } from "@testing-library/react";
 import { Settings, resolvePlatform } from "./Settings.tsx";
 import { useFleetStore } from "../store.ts";
 import type { EngineDescription } from "@localfleet/shared";
@@ -65,16 +65,15 @@ function makeApi(
   };
 }
 
-beforeEach(async () => {
-  await act(async () => {
-    useFleetStore.setState({
-      engines: [lmstudioEngine, openaiCompatEngine, ghcpEngine],
-      config: sampleConfig,
-    });
+beforeEach(() => {
+  useFleetStore.setState({
+    engines: [lmstudioEngine, openaiCompatEngine, ghcpEngine],
+    config: sampleConfig,
   });
 });
 
 afterEach(() => {
+  cleanup(); // unmount before resetting store to avoid Zustand-subscriber act warnings
   useFleetStore.setState({
     engines: [],
     config: null,
@@ -84,6 +83,26 @@ afterEach(() => {
     setupError: null,
   });
   vi.restoreAllMocks();
+});
+
+test("populates URL and defaults when config arrives after loading state", async () => {
+  useFleetStore.setState({ engines: [], config: null });
+  render(<Settings onClose={vi.fn()} api={makeApi()} />);
+  expect(screen.getByText(/loading/i)).toBeInTheDocument();
+
+  act(() => {
+    useFleetStore.setState({
+      engines: [lmstudioEngine, openaiCompatEngine, ghcpEngine],
+      config: sampleConfig,
+    });
+  });
+
+  await waitFor(() => {
+    expect(screen.getByRole("textbox", { name: /lm studio url/i })).toHaveValue(
+      "http://127.0.0.1:1234/v1",
+    );
+  });
+  expect(screen.getByRole("combobox", { name: /lm studio default model/i })).toHaveValue("llama3");
 });
 
 test("renders LM Studio URL input pre-populated from config", async () => {
@@ -120,7 +139,7 @@ test("API key input starts empty regardless of apiKeyConfigured state", async ()
 
 test("save sends API key in patch and clears input after success", async () => {
   const api = makeApi();
-  // Stub fetch for the background loadSetup call after save.
+  // loadSetup is awaited in handleSave; stub fetch so it resolves cleanly.
   vi.stubGlobal(
     "fetch",
     vi.fn()
@@ -145,6 +164,26 @@ test("save sends API key in patch and clears input after success", async () => {
     }),
   );
   expect(screen.getByLabelText(/api key/i)).toHaveValue("");
+});
+
+test("shows provider refresh error after successful save if loadSetup fails", async () => {
+  const api = makeApi();
+  // loadSetup will fail; PUT already succeeded via the injected api mock.
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network failure")) as typeof fetch);
+  render(<Settings onClose={vi.fn()} api={api} />);
+  await waitFor(() => screen.getByLabelText(/api key/i));
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+  });
+
+  await waitFor(() => {
+    expect(screen.getByText(/provider refresh failed/i)).toBeInTheDocument();
+  });
+  // Config fields should still reflect the saved values (public config from PUT response).
+  expect(screen.getByRole("textbox", { name: /lm studio url/i })).toHaveValue(
+    "http://127.0.0.1:1234/v1",
+  );
 });
 
 test("GHCP install command copy button is present", async () => {

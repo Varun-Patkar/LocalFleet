@@ -32,6 +32,7 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
 
   const storeEngines = useFleetStore((s) => s.engines);
   const storeConfig = useFleetStore((s) => s.config);
+  const storeSetupError = useFleetStore((s) => s.setupError);
   const dataLoaded = storeConfig !== null;
 
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +43,17 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
   const [copyResult, setCopyResult] = useState<{ key: string; ok: boolean } | null>(null);
 
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  // Tracks whether draft has been initialised from store config at least once.
+  const configInitialized = useRef(false);
+
+  // Sync draft fields from config on first arrival (handles loading → loaded transition).
+  useEffect(() => {
+    if (!storeConfig || configInitialized.current) return;
+    configInitialized.current = true;
+    setLmstudioUrl(storeConfig.lmstudio.url);
+    setOpenaiUrl(storeConfig.openaiCompat.url);
+    setDefaults({ ...storeConfig.defaults });
+  }, [storeConfig]);
 
   useEffect(() => {
     if (!dataLoaded || !section) return;
@@ -64,7 +76,7 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
       setOpenaiUrl(updated.openaiCompat.url);
       setApiKey("");
       setDefaults({ ...updated.defaults });
-      void useFleetStore.getState().loadSetup();
+      await useFleetStore.getState().loadSetup();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -98,6 +110,14 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
         {error && (
           <div role="alert" className="settings-error">
             {error}
+          </div>
+        )}
+        {storeSetupError && (
+          <div role="alert" className="settings-refresh-error">
+            Provider refresh failed: {storeSetupError}
+            <button type="button" onClick={() => void useFleetStore.getState().loadSetup()}>
+              Retry
+            </button>
           </div>
         )}
 
