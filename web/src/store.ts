@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import type { RuntimeEvent, EngineDescription } from "@localfleet/shared";
-import type { Bot, PublicConfig } from "./api.ts";
-import { getThread, listEngines, getConfig } from "./api.ts";
+import type { Bot, BotPatch, PublicConfig } from "./api.ts";
+import {
+  getThread, listEngines, getConfig,
+  patchBot as apiPatchBot, deleteBot as apiDeleteBot, duplicateBot as apiDuplicateBot,
+} from "./api.ts";
 
 const ACTIVE_BOT_KEY = "localfleet.activeBot";
 
@@ -19,6 +22,12 @@ export function mergeEvents(existing: RuntimeEvent[], incoming: RuntimeEvent[]):
   return [...byId.values()].sort(
     (left, right) => left.createdAt.localeCompare(right.createdAt) || left.eventId.localeCompare(right.eventId),
   );
+}
+
+export function sortBots(bots: Bot[]): Bot[] {
+  return bots
+    .filter((b) => !b.hidden)
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.createdAt.localeCompare(b.createdAt));
 }
 
 // ── pure reducer ─────────────────────────────────────────────────────────
@@ -69,6 +78,9 @@ export interface FleetState {
   closeSettings(): void;
   dismissOnboarding(): void;
   showOnboarding(): void;
+  patchBotAction(id: string, patch: BotPatch): Promise<Bot>;
+  deleteBotAction(id: string): Promise<void>;
+  duplicateBotAction(id: string): Promise<Bot>;
 }
 
 export const useFleetStore = create<FleetState>((set, get) => ({
@@ -131,4 +143,23 @@ export const useFleetStore = create<FleetState>((set, get) => ({
     }
   },
   showOnboarding: () => set({ onboardingVisible: true }),
+  patchBotAction: async (id, patch) => {
+    const updated = await apiPatchBot(id, patch);
+    set((state) => ({ bots: state.bots.map((b) => (b.id === id ? updated : b)) }));
+    return updated;
+  },
+  deleteBotAction: async (id) => {
+    await apiDeleteBot(id);
+    const wasActive = get().activeBot === id;
+    set((state) => ({
+      bots: state.bots.filter((b) => b.id !== id),
+      activeBot: state.activeBot === id ? null : state.activeBot,
+    }));
+    if (wasActive) localStorage.removeItem(ACTIVE_BOT_KEY);
+  },
+  duplicateBotAction: async (id) => {
+    const newBot = await apiDuplicateBot(id);
+    set((state) => ({ bots: [...state.bots, newBot] }));
+    return newBot;
+  },
 }));

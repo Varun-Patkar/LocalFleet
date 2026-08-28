@@ -1,6 +1,20 @@
 import { afterEach, test, expect, vi } from "vitest";
-import { mergeEvents, reduce, useFleetStore } from "./store.ts";
+import { mergeEvents, reduce, sortBots, useFleetStore } from "./store.ts";
 import type { EngineDescription } from "@localfleet/shared";
+import type { Bot } from "./api.ts";
+
+function bot(id: string, overrides: Partial<Bot> = {}): Bot {
+  return {
+    id,
+    name: `Bot ${id}`,
+    engine: "lmstudio",
+    createdAt: `2026-08-01T${id.padStart(2, "0")}:00:00.000Z`,
+    pinned: false,
+    unread: false,
+    hidden: false,
+    ...overrides,
+  };
+}
 
 function event(eventId: string, createdAt: string) {
   return {
@@ -192,3 +206,66 @@ test("loadSetup success after a prior failure clears setupError", async () => {
   expect(state.setupError).toBeNull();
   expect(state.onboardingVisible).toBe(false);
 });
+
+// ── sortBots ──────────────────────────────────────────────────────────────
+test("sortBots filters hidden bots and sorts pinned-first within stable creation order", () => {
+  const bots = [
+    bot("01", { pinned: false }),
+    bot("02", { pinned: true }),
+    bot("03", { hidden: true }),
+    bot("04", { pinned: true }),
+  ];
+  expect(sortBots(bots).map((b) => b.id)).toEqual(["02", "04", "01"]);
+});
+
+test("sortBots returns empty array when all bots are hidden", () => {
+  expect(sortBots([bot("01", { hidden: true })])).toEqual([]);
+});
+
+// ── patchBotAction ────────────────────────────────────────────────────────
+test("patchBotAction replaces the bot in the list after successful PATCH", async () => {
+  const original = bot("b1", { name: "Old" });
+  const updated = { ...original, name: "New", pinned: true };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => updated }) as typeof fetch);
+  useFleetStore.setState({ bots: [original] });
+
+  await useFleetStore.getState().patchBotAction("b1", { name: "New", pinned: true });
+
+  expect(useFleetStore.getState().bots[0]).toEqual(updated);
+});
+
+// ── deleteBotAction ───────────────────────────────────────────────────────
+test("deleteBotAction removes the bot and clears activeBot when it was active", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) }) as typeof fetch);
+  useFleetStore.setState({ bots: [bot("b1")], activeBot: "b1" });
+  localStorage.setItem("localfleet.activeBot", "b1");
+
+  await useFleetStore.getState().deleteBotAction("b1");
+
+  expect(useFleetStore.getState().bots).toHaveLength(0);
+  expect(useFleetStore.getState().activeBot).toBeNull();
+  expect(localStorage.getItem("localfleet.activeBot")).toBeNull();
+});
+
+test("deleteBotAction leaves activeBot unchanged when a different bot is deleted", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) }) as typeof fetch);
+  useFleetStore.setState({ bots: [bot("b1"), bot("b2")], activeBot: "b2" });
+
+  await useFleetStore.getState().deleteBotAction("b1");
+
+  expect(useFleetStore.getState().bots.map((b) => b.id)).toEqual(["b2"]);
+  expect(useFleetStore.getState().activeBot).toBe("b2");
+});
+
+// ── duplicateBotAction ────────────────────────────────────────────────────
+test("duplicateBotAction appends the returned bot to the list", async () => {
+  const clone = bot("b2", { name: "Bot b1 copy" });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => clone }) as typeof fetch);
+  useFleetStore.setState({ bots: [bot("b1")] });
+
+  await useFleetStore.getState().duplicateBotAction("b1");
+
+  expect(useFleetStore.getState().bots).toHaveLength(2);
+  expect(useFleetStore.getState().bots[1].name).toBe("Bot b1 copy");
+});
+
