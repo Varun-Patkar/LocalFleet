@@ -130,6 +130,33 @@ test("falls back to prompt mode on initialize failure before prompt streaming", 
   await inst.dispose();
 });
 
+test("does not classify post-prompt not found errors as setup or trigger fallback", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-prompt-fail", displayName: "G", environment: {}, enabled: true,
+    config: {
+      command: fakeCopilotCommand({ prompt: "failNotFound", fallbackText: "should not run", argvPath }),
+    },
+  });
+
+  await inst.adapter.sendTurn({ threadId: "g-prompt-fail", text: "hello" });
+  const events = await waitForCompletion(inst, "g-prompt-fail");
+
+  const invocations = readInvocations(argvPath);
+  expect(invocations).toHaveLength(1);
+  expect(invocations[0]).toEqual(expect.arrayContaining(["--acp"]));
+  expect(invocations[0]).not.toEqual(expect.arrayContaining(["-p", "hello", "--allow-all-tools"]));
+
+  const error = events.find((event): event is RuntimeEvent & { type: "runtime.error"; message: string; setup?: boolean } =>
+    event.type === "runtime.error",
+  );
+  expect(error).toBeDefined();
+  expect(error?.message).toContain("prompt resource not found");
+  expect(error?.setup).not.toBe(true);
+  expect(events.some((event) => event.type === "turn.completed" && !event.ok)).toBe(true);
+  await inst.dispose();
+});
+
 test("marks missing CLI as a setup error", async () => {
   const inst = await ghcpDriver.create({
     instanceId: "g-missing", displayName: "G", environment: {}, enabled: true,

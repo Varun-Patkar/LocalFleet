@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 export interface FakeCopilotOptions {
   initialize?: "ok" | "fail" | "timeout";
+  prompt?: "ok" | "failNotFound";
   fallbackText?: string;
   argvPath?: string;
 }
@@ -20,6 +21,7 @@ let buf = "";
 process.stdin.setEncoding("utf8");
 
 const initializeMode = ${JSON.stringify(options.initialize ?? "ok")};
+const promptMode = ${JSON.stringify(options.prompt ?? "ok")};
 const fallbackText = ${JSON.stringify(options.fallbackText ?? "fallback ok")};
 const argvPath = ${JSON.stringify(options.argvPath ?? null)};
 
@@ -101,6 +103,10 @@ function handle(msg) {
   }
   if (msg.method === "session/prompt") {
     const sessionId = msg.params && msg.params.sessionId;
+    if (promptMode === "failNotFound") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "prompt resource not found" } });
+      return;
+    }
     update(sessionId, "po");
     update(sessionId, "ng");
     const servers = spawnedMcpServers();

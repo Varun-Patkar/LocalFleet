@@ -97,7 +97,7 @@ function appendBounded(existing: string, chunk: string): string {
 }
 
 function classifySetupFailure(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   const lower = message.toLowerCase();
   return (
     lower.includes("enoent") ||
@@ -109,6 +109,10 @@ function classifySetupFailure(error: unknown): boolean {
     lower.includes("subscription") ||
     lower.includes("billing")
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function runPromptFallback(
@@ -169,7 +173,7 @@ async function probeGhcp(config: GhcpConfig, environment: Record<string, string>
     );
     return { state: "available", authenticated: true, billing: "subscription" };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     return {
       state: "unavailable",
       authenticated: false,
@@ -408,13 +412,14 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
           });
         } catch (e) {
           if (!canFallback) {
+            // ACP prompt failures can leave the child/session relationship out of sync,
+            // so tear down the whole client before the next turn reuses stale state.
             disposeClient();
             active.delete(threadId);
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
-              message: e instanceof Error ? e.message : String(e),
-              setup: classifySetupFailure(e),
+              message: errorMessage(e),
             });
             emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "error" });
             return;
@@ -428,7 +433,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
           } catch (fallbackError) {
             disposeClient();
             active.delete(threadId);
-            const message = fallbackError instanceof Error ? fallbackError.message : (e as Error).message;
+            const message = errorMessage(fallbackError);
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
