@@ -21,6 +21,7 @@ export interface ConfigPatch {
     lmstudio?: { url?: string };
     openaiCompat?: { url?: string; apiKey?: string };
   };
+  /** Replaces the whole defaults map so callers can drop stale engine keys. */
   defaults?: Record<string, string>;
 }
 
@@ -119,7 +120,7 @@ function mergePatch(config: AppConfig, patch: ConfigPatch): AppConfig {
     next.engines.openaiCompat.apiKey = patch.engines.openaiCompat.apiKey;
   }
   if (patch.defaults) {
-    next.defaults = { ...next.defaults, ...patch.defaults };
+    next.defaults = { ...patch.defaults };
   }
 
   return next;

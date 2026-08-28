@@ -116,17 +116,25 @@ function validateConfigPatch(payload: unknown, registry: Registry): ConfigPatch 
       if (typeof model !== "string") {
         throw badRequest(`defaults.${engine} must be a string`);
       }
-      if (!registry.hasEngine(engine)) {
-        const error = new Error("engine not found") as Error & { statusCode: 404 };
-        error.statusCode = 404;
-        throw error;
+      // Defaults left behind by a removed provider are dropped, not rejected,
+      // so Settings can still save after an engine disappears.
+      if (registry.hasEngine(engine)) {
+        defaults[engine] = model;
       }
-      defaults[engine] = model;
     }
     patch.defaults = defaults;
   }
 
   return patch;
+}
+
+function registeredDefaults(defaults: Record<string, string>, registry: Registry): Record<string, string> {
+  return Object.fromEntries(Object.entries(defaults).filter(([engine]) => registry.hasEngine(engine)));
+}
+
+function publicConfigView(config: ConfigStore, registry: Registry) {
+  const view = config.publicView();
+  return { ...view, defaults: registeredDefaults(view.defaults, registry) };
 }
 
 function changedEngineKinds(current: ReturnType<ConfigStore["read"]>, patch: ConfigPatch): Set<string> {
@@ -228,15 +236,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
   });
 
-  app.get("/config", async () => config.publicView());
+  app.get("/config", async () => publicConfigView(config, registry));
 
   app.put<{ Body: unknown }>("/config", async (req, reply) => {
     try {
+      const current = config.read();
       const patch = validateConfigPatch(req.body, registry);
-      const changed = changedEngineKinds(config.read(), patch);
+      const changed = changedEngineKinds(current, patch);
+      if (patch.defaults) {
+        // Merge onto the stored map, then let the store authoritatively replace it
+        // so defaults for unregistered engines are purged from disk.
+        patch.defaults = registeredDefaults({ ...current.defaults, ...patch.defaults }, registry);
+      }
       config.update(patch);
       await registry.reloadEngines(changed);
-      return config.publicView();
+      return publicConfigView(config, registry);
     } catch (error) {
       const statusCode = (error as { statusCode?: number }).statusCode;
       if (statusCode === 400 || statusCode === 404) {

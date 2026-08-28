@@ -201,11 +201,11 @@ test("bot creation leaves the model unset when the engine has no configured defa
   expect(created.json().model).toBeUndefined();
 });
 
-test("config update rejects malformed payloads and unknown default engines without mutating config", async () => {
+test("config update rejects malformed payloads without mutating config", async () => {
   const { config, registry, app } = freshApp();
   config.update({
     engines: { openaiCompat: { url: "https://models.example/v1", apiKey: "secret" } },
-    defaults: { "openai-remote": "model-a" },
+    defaults: { fake: "fake-1" },
   });
   const baseline = config.read();
   const reloadEngines = vi.spyOn(registry, "reloadEngines");
@@ -217,15 +217,51 @@ test("config update rejects malformed payloads and unknown default engines witho
   });
   expect(malformed.statusCode).toBe(400);
   expect(config.read()).toEqual(baseline);
+  expect(reloadEngines).not.toHaveBeenCalled();
+});
 
-  const unknownEngine = await app.inject({
+test("config update drops defaults for unregistered engines instead of failing", async () => {
+  const { config, app } = freshApp();
+
+  const response = await app.inject({
     method: "PUT",
     url: "/config",
-    payload: { defaults: { missing: "model-b" } },
+    payload: { defaults: { fake: "fake-1", missing: "model-b" } },
   });
-  expect(unknownEngine.statusCode).toBe(404);
-  expect(config.read()).toEqual(baseline);
-  expect(reloadEngines).not.toHaveBeenCalled();
+
+  expect(response.statusCode).toBe(200);
+  expect(response.json().defaults).toEqual({ fake: "fake-1" });
+  expect(config.read().defaults).toEqual({ fake: "fake-1" });
+});
+
+test("public config omits and purges defaults left by a removed provider", async () => {
+  const { config, app } = freshAppWithoutFake();
+  // "fake" is no longer registered: a persisted default from the removed provider.
+  config.update({ defaults: { fake: "fake-1" } });
+
+  const view = await app.inject({ method: "GET", url: "/config" });
+  expect(view.statusCode).toBe(200);
+  expect(view.json().defaults).toEqual({});
+
+  const saved = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: {
+      engines: {
+        lmstudio: { url: "http://127.0.0.1:4321/v1" },
+        openaiCompat: { url: "", apiKey: "" },
+      },
+      defaults: { fake: "fake-1" },
+    },
+  });
+
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toEqual({
+    lmstudio: { url: "http://127.0.0.1:4321/v1" },
+    openaiCompat: { url: "", apiKeyConfigured: false },
+    defaults: {},
+  });
+  expect(config.read().defaults).toEqual({});
 });
 
 test("bot routes patch allowlisted presentation fields, delete bots, and duplicate from source", async () => {

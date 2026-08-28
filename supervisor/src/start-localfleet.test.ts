@@ -46,6 +46,12 @@ test("threads the provided env into the detached Windows supervisor spawn", asyn
   };
   const spawnProcess = vi.fn(() => child as never);
   const env = { ComSpec: "C:/Windows/System32/cmd.exe", LOCALFLEET_DATA_DIR: "C:/tmp/localfleet", TEST_TOKEN: "abc123" };
+  // No preexisting ready file, then a freshly written record for a live Electron pid:
+  // on Windows readiness requires a changed record whose own pid is alive.
+  const readReadyFile = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue(JSON.stringify({ pid: 4242, port: 8799, readyAt: "now" }));
 
   const exitCode = await runStartLocalFleet({
     env,
@@ -54,9 +60,9 @@ test("threads the provided env into the detached Windows supervisor spawn", asyn
     pollIntervalMs: 1,
     spawnExistingInstanceFocus: vi.fn(),
     killTree: vi.fn(async () => {}),
-    readReadyFile: vi.fn(async () => JSON.stringify({ pid: 4242, port: 8799, readyAt: "now" })),
+    readReadyFile,
     readLogTail: vi.fn(async () => ""),
-    pidExists: () => false,
+    pidExists: (pid: number) => pid === 4242,
     now: () => 0,
     sleep: vi.fn(async () => {}),
     stdout: { write: vi.fn() },
@@ -67,6 +73,7 @@ test("threads the provided env into the detached Windows supervisor spawn", asyn
   });
 
   expect(exitCode).toBe(0);
+  expect(child.unref).toHaveBeenCalledOnce();
   expect(spawnProcess).toHaveBeenCalledWith(
     "C:/Windows/System32/cmd.exe",
     ["/d", "/s", "/c", 'pnpm --filter @localfleet/supervisor start'],
@@ -278,7 +285,7 @@ test("times out an existing-instance focus launch and falls back to normal start
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(JSON.stringify({ pid: 4242, port: 8799, readyAt: "now" })),
     readLogTail: vi.fn(async () => ""),
-    pidExists: (pid: number) => pid === 55,
+    pidExists: (pid: number) => pid === 55 || pid === 4242,
     now: (() => {
       let tick = 0;
       return () => {
