@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import type { ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 export interface FakeOpenAiOptions {
@@ -6,6 +7,8 @@ export interface FakeOpenAiOptions {
   expectedApiKey?: string;
   failModels?: { status: number; body?: string };
   failChat?: { status: number; body?: string };
+  /** Stream one delta and then never finish, so the caller keeps an in-flight turn. */
+  stallChat?: boolean;
 }
 
 /** Minimal OpenAI-compatible endpoint for driver tests. Binds 127.0.0.1:0
@@ -20,6 +23,7 @@ export async function startFakeOpenAI(
 }> {
   const requests: Array<{ path: string; authorization: string | null }> = [];
   const models = options.models ?? ["local-model"];
+  const openResponses = new Set<ServerResponse>();
   const server = createServer((req, res) => {
     requests.push({
       path: req.url ?? "",
@@ -55,6 +59,11 @@ export async function startFakeOpenAI(
         connection: "keep-alive",
       });
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hello " } }] })}\n\n`);
+      if (options.stallChat) {
+        openResponses.add(res);
+        res.on("close", () => openResponses.delete(res));
+        return;
+      }
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "world" } }] })}\n\n`);
       res.write("data: [DONE]\n\n");
       res.end();
@@ -69,6 +78,11 @@ export async function startFakeOpenAI(
   return {
     url: `http://127.0.0.1:${port}/v1`,
     requests,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const res of openResponses) res.destroy();
+        openResponses.clear();
+        server.close(() => resolve());
+      }),
   };
 }

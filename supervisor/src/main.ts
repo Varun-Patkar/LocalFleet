@@ -8,6 +8,7 @@ import { shouldRemoveOwnedReadyFile, staleReadyTempPaths } from "./ready-file.ts
 import { runShutdown } from "./shutdown.ts";
 import { APP_URL, classifyNavigationTarget, classifyOpenLinkTarget } from "./url-policy.ts";
 import { createWindowLifecycle, type WindowLifecycle } from "./window-lifecycle.ts";
+import { mainWindowChromeOptions } from "./window-options.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -158,8 +159,7 @@ function createMainWindow(): BrowserWindow {
     show: false,
     backgroundColor: "#101418",
     title: "LocalFleet",
-    titleBarStyle: "hidden",
-    titleBarOverlay: process.platform === "win32" ? { color: "#101418", symbolColor: "#f5f7fa", height: 60 } : undefined,
+    ...mainWindowChromeOptions(process.platform),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,

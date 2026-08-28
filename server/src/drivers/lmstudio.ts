@@ -170,7 +170,7 @@ export function createOpenAiCompatibleDriver(
       const url = config.url;
       const apiKey = resolveApiKey(config, input.environment);
       const listeners = new Set<RuntimeEventListener>();
-      const active = new Map<ThreadId, { abort: AbortController; turnId: string }>();
+      const active = new Map<ThreadId, { abort: AbortController; turnId: string; settled: Promise<void> }>();
       const secrets = [apiKey];
       let catalog = DEFAULT_MODELS;
 
@@ -274,7 +274,11 @@ export function createOpenAiCompatibleDriver(
         if (active.has(threadId)) throw new Error("a turn is already running on this thread");
         const turnId = newId();
         const abort = new AbortController();
-        active.set(threadId, { abort, turnId });
+        let markSettled!: () => void;
+        const settled = new Promise<void>((resolve) => {
+          markSettled = resolve;
+        });
+        active.set(threadId, { abort, turnId, settled });
 
         const messages = [
           ...(turn.system ? [{ role: "system", content: turn.system }] : []),
@@ -331,10 +335,21 @@ export function createOpenAiCompatibleDriver(
               ok: false,
               stopReason: aborted ? "interrupted" : "error",
             });
+          } finally {
+            markSettled();
           }
         })();
 
         return { turnId };
+      };
+
+      /** Abort every live turn and wait for each to emit its terminal event, so
+       * no completion escapes after a caller (hot reload, shutdown) tears the
+       * instance down. */
+      const settleActiveTurns = async (): Promise<void> => {
+        const pending = [...active.values()];
+        for (const { abort } of pending) abort.abort();
+        await Promise.allSettled(pending.map((turn) => turn.settled));
       };
 
       const adapter: ProviderAdapter = {
@@ -352,7 +367,7 @@ export function createOpenAiCompatibleDriver(
         respondToRequest: async () => "unavailable" as const,
         hasSession: (threadId) => active.has(threadId),
         stopAll: async () => {
-          for (const { abort } of active.values()) abort.abort();
+          await settleActiveTurns();
         },
         onEvent: (listener) => {
           listeners.add(listener);
@@ -382,7 +397,7 @@ export function createOpenAiCompatibleDriver(
           return text;
         },
         async dispose(): Promise<void> {
-          for (const { abort } of active.values()) abort.abort();
+          await settleActiveTurns();
           listeners.clear();
         },
       };

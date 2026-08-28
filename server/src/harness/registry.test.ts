@@ -1,8 +1,11 @@
 import { test, expect } from "vitest";
+import type { RuntimeEvent } from "@localfleet/shared";
 import { Registry } from "./registry.ts";
 import { fakeDriver } from "../drivers/fake.ts";
 import { ghcpDriver } from "../drivers/ghcp.ts";
+import { lmstudioDriver } from "../drivers/lmstudio.ts";
 import { fakeCopilotCommand } from "../testing/fake-copilot.ts";
+import { startFakeOpenAI } from "../testing/fake-openai.ts";
 import { EventBus } from "./bus.ts";
 
 test("registers driver and creates instance", async () => {
@@ -97,4 +100,102 @@ test("describeEngines falls back to the static ghcp catalog when discovery fails
   await expect(reg.describeEngines()).resolves.toEqual([
     expect.objectContaining({ engine: "ghcp", state: "unavailable", models: ghcpDriver.models }),
   ]);
+});
+
+/** Resolve once `predicate` matches a bus event, or reject after `timeoutMs`. */
+function busEvent(
+  bus: EventBus,
+  predicate: (event: RuntimeEvent) => boolean,
+  timeoutMs = 5_000,
+): Promise<RuntimeEvent> {
+  return new Promise<RuntimeEvent>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      off();
+      reject(new Error("timed out waiting for a matching bus event"));
+    }, timeoutMs);
+    const off = bus.subscribe((event) => {
+      if (!predicate(event)) return;
+      clearTimeout(timer);
+      off();
+      resolve(event);
+    });
+  });
+}
+
+test("hot reload interrupts an in-flight lmstudio turn before evicting the instance", async () => {
+  const fake = await startFakeOpenAI({ stallChat: true });
+  const bus = new EventBus();
+  const events: RuntimeEvent[] = [];
+  bus.subscribe((event) => events.push(event));
+  const reg = new Registry(bus, () => ({ url: fake.url }));
+  reg.register(lmstudioDriver);
+
+  const inst = await reg.ensureInstance("lmstudio", "bot-live");
+  const streaming = busEvent(bus, (event) => event.type === "content.delta");
+  await inst.adapter.sendTurn({ threadId: "bot-live", text: "hi" });
+  await streaming;
+
+  await reg.reloadEngines(new Set(["lmstudio"]));
+
+  const completions = events.filter(
+    (event): event is RuntimeEvent & { type: "turn.completed"; ok: boolean; stopReason?: string | null } =>
+      event.type === "turn.completed",
+  );
+  expect(completions).toHaveLength(1);
+  expect(completions[0]).toMatchObject({ ok: false, stopReason: "interrupted" });
+  expect(reg.getInstance("bot-live")).toBeUndefined();
+
+  await fake.close();
+});
+
+test("hot reload interrupts an in-flight ghcp turn before evicting the instance", async () => {
+  const bus = new EventBus();
+  const events: RuntimeEvent[] = [];
+  bus.subscribe((event) => events.push(event));
+  const reg = new Registry(bus, () => ({
+    command: fakeCopilotCommand({ promptSequence: ["hang"], fallbackText: "should not run" }),
+  }));
+  reg.register(ghcpDriver);
+
+  const inst = await reg.ensureInstance("ghcp", "bot-ghcp");
+  const streaming = busEvent(bus, (event) => event.type === "content.delta");
+  await inst.adapter.sendTurn({ threadId: "bot-ghcp", text: "hi" });
+  await streaming;
+
+  await reg.reloadEngines(new Set(["ghcp"]));
+
+  const completions = events.filter(
+    (event): event is RuntimeEvent & { type: "turn.completed"; ok: boolean; stopReason?: string | null } =>
+      event.type === "turn.completed",
+  );
+  expect(completions).toHaveLength(1);
+  expect(completions[0]).toMatchObject({ ok: false, stopReason: "interrupted" });
+  expect(events.some((event) => event.type === "runtime.error")).toBe(false);
+  expect(reg.getInstance("bot-ghcp")).toBeUndefined();
+});
+
+test("hot reload evicts an instance only after its disposal settles", async () => {
+  let releaseDispose!: () => void;
+  const disposed = new Promise<void>((resolve) => {
+    releaseDispose = resolve;
+  });
+  const reg = new Registry(new EventBus(), () => ({}));
+  reg.register({
+    ...fakeDriver,
+    driverKind: "slow",
+    metadata: { ...fakeDriver.metadata, displayName: "Slow" },
+    async create(input) {
+      const instance = await fakeDriver.create(input);
+      return { ...instance, driverKind: "slow", dispose: () => disposed };
+    },
+  });
+
+  await reg.ensureInstance("slow", "bot-slow");
+  const reload = reg.reloadEngines(new Set(["slow"]));
+  await Promise.resolve();
+  expect(reg.getInstance("bot-slow")).toBeDefined();
+
+  releaseDispose();
+  await reload;
+  expect(reg.getInstance("bot-slow")).toBeUndefined();
 });

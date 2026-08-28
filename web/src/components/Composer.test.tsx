@@ -33,6 +33,36 @@ test("Enter sends the message and clears input", async () => {
   expect((textarea as HTMLTextAreaElement).value).toBe("");
 });
 
+test("a failed send restores the draft and shows an inline error", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({ ok: false, status: 503, statusText: "Service Unavailable" }) as typeof fetch,
+  );
+  render(<Composer botId="b1" />);
+  const textarea = screen.getByPlaceholderText(/message/i) as HTMLTextAreaElement;
+  fireEvent.change(textarea, { target: { value: "keep me" } });
+  await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+
+  expect(textarea.value).toBe("keep me");
+  expect(screen.getByRole("alert")).toHaveTextContent(/503/);
+});
+
+test("a later successful send clears the inline error", async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, status: 503, statusText: "Service Unavailable" })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ turnId: "t1" }) });
+  vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+  render(<Composer botId="b1" />);
+  const textarea = screen.getByPlaceholderText(/message/i) as HTMLTextAreaElement;
+  fireEvent.change(textarea, { target: { value: "keep me" } });
+  await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+  await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+
+  expect(textarea.value).toBe("");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("Shift+Enter does not send", () => {
   render(<Composer botId="b1" />);
   const textarea = screen.getByPlaceholderText(/message/i);

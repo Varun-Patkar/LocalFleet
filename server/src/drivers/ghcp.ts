@@ -318,6 +318,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
 
     const listeners = new Set<RuntimeEventListener>();
     const active = new Map<ThreadId, { turnId: string; sessionId: string | null }>();
+    const inflight = new Set<Promise<void>>();
     const threadSessions = new Map<ThreadId, string>();
     const sessionThreads = new Map<string, ThreadId>();
 
@@ -399,11 +400,8 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       if (clientReady) {
         if (hash === spawnedHash) return clientReady;
         // Integrations changed (e.g. computer became available) — the CLI flag
-        // is process-level, so respawn. Drop cached sessions bound to the dead
-        // child so the new one gets a fresh session/new.
+        // is process-level, so respawn.
         disposeClient();
-        threadSessions.clear();
-        sessionThreads.clear();
       }
       clientReady = (async () => {
         const mcpConfigPath = writeAdditionalMcpConfig(turn);
@@ -434,13 +432,33 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       if (!sessionId) throw new Error("session/new returned no sessionId");
       threadSessions.set(turn.threadId, sessionId);
       sessionThreads.set(sessionId, turn.threadId);
-      emit({
-        ...base(turn.threadId, active.get(turn.threadId)!.turnId),
-        type: "session.started",
-        sessionId,
-        model: turn.model ?? null,
-      });
+      const live = active.get(turn.threadId);
+      if (live) {
+        emit({
+          ...base(turn.threadId, live.turnId),
+          type: "session.started",
+          sessionId,
+          model: turn.model ?? null,
+        });
+      }
       return sessionId;
+    };
+
+    /** True while `turnId` is still the thread's live turn — false once the
+     * turn has emitted its terminal event (including an interrupted one). */
+    const isCurrent = (threadId: ThreadId, turnId: string): boolean =>
+      active.get(threadId)?.turnId === turnId;
+
+    /** Emit a turn's single terminal event; repeat calls are no-ops so an
+     * interrupted turn can never complete twice. */
+    const completeTurn = (
+      threadId: ThreadId,
+      turnId: string,
+      completion: { ok: boolean; stopReason?: string | null },
+    ): void => {
+      if (!isCurrent(threadId, turnId)) return;
+      active.delete(threadId);
+      emit({ ...base(threadId, turnId), type: "turn.completed", ...completion });
     };
 
     const sendTurn = async (turn: SendTurnInput): Promise<TurnStartResult> => {
@@ -450,11 +468,12 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       active.set(threadId, { turnId, sessionId: null });
       emit({ ...base(threadId, turnId), type: "turn.started" });
 
-      void (async () => {
+      const running = (async () => {
         let canFallback = true;
         try {
           const c = await ensureClient(turn);
           const sessionId = await ensureSession(c, turn);
+          if (!isCurrent(threadId, turnId)) return;
           active.set(threadId, { turnId, sessionId });
           canFallback = false;
           const text = buildPromptText(turn);
@@ -463,36 +482,34 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
             prompt: [{ type: "text", text }],
           });
           const reason = result?.stopReason;
-          active.delete(threadId);
-          emit({
-            ...base(threadId, turnId),
-            type: "turn.completed",
+          completeTurn(threadId, turnId, {
             ok: reason === "end_turn" || reason === "cancelled",
             stopReason: reason === "end_turn" ? null : (reason ?? "failed"),
           });
         } catch (e) {
+          // A settled turn was already terminated by disposal; stay silent.
+          if (!isCurrent(threadId, turnId)) return;
           if (!canFallback) {
             // ACP prompt failures can leave the child/session relationship out of sync,
             // so tear down the whole client before the next turn reuses stale state.
             disposeClient();
-            active.delete(threadId);
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
               message: errorMessage(e),
             });
-            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "error" });
+            completeTurn(threadId, turnId, { ok: false, stopReason: "error" });
             return;
           }
           try {
             const text = await runPromptFallback(config, input.environment, turn);
             disposeClient();
-            active.delete(threadId);
+            if (!isCurrent(threadId, turnId)) return;
             emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
-            emit({ ...base(threadId, turnId), type: "turn.completed", ok: true });
+            completeTurn(threadId, turnId, { ok: true });
           } catch (fallbackError) {
             disposeClient();
-            active.delete(threadId);
+            if (!isCurrent(threadId, turnId)) return;
             const message = errorMessage(fallbackError);
             emit({
               ...base(threadId, turnId),
@@ -500,10 +517,12 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
               message,
               setup: classifySetupFailure(e) || classifySetupFailure(fallbackError),
             });
-            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "error" });
+            completeTurn(threadId, turnId, { ok: false, stopReason: "error" });
           }
         }
       })();
+      inflight.add(running);
+      void running.finally(() => inflight.delete(running));
 
       return { turnId };
     };
@@ -513,6 +532,21 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       client = null;
       clientReady = null;
       spawnedHash = null;
+      // Cached sessions belong to the child we just killed; a later turn must
+      // issue a fresh `session/new` instead of reusing a dead session id.
+      threadSessions.clear();
+      sessionThreads.clear();
+    };
+
+    /** Terminate every live turn with one interrupted completion, tear down the
+     * child, and wait for the in-flight turn bodies to unwind, so no event can
+     * escape after the caller (hot reload, shutdown) drops its listeners. */
+    const settleActiveTurns = async (): Promise<void> => {
+      for (const [threadId, turn] of [...active]) {
+        completeTurn(threadId, turn.turnId, { ok: false, stopReason: "interrupted" });
+      }
+      disposeClient();
+      await Promise.allSettled([...inflight]);
     };
 
     const adapter: ProviderAdapter = {
@@ -532,10 +566,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       respondToRequest: async () => "unavailable" as const,
       hasSession: (threadId) => threadSessions.has(threadId),
       stopAll: async () => {
-        active.clear();
-        threadSessions.clear();
-        sessionThreads.clear();
-        disposeClient();
+        await settleActiveTurns();
       },
       onEvent: (listener) => {
         listeners.add(listener);
@@ -554,10 +585,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
         return { state: "available", authenticated: true, billing: "subscription" };
       },
       async dispose(): Promise<void> {
-        active.clear();
-        threadSessions.clear();
-        sessionThreads.clear();
-        disposeClient();
+        await settleActiveTurns();
         listeners.clear();
       },
     };

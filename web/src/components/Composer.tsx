@@ -16,6 +16,7 @@ export function computeComposerHeight(scrollHeight: number): number {
 export function Composer({ botId }: ComposerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const adjustHeight = useCallback(() => {
@@ -26,13 +27,19 @@ export function Composer({ botId }: ComposerProps) {
   }, []);
 
   async function onSend() {
-    const trimmed = text.trim();
+    const draft = text;
+    const trimmed = draft.trim();
     if (!trimmed || !botId || sending) return;
     setText("");
+    setError(null);
     setSending(true);
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     try {
       await sendTurn(botId, trimmed);
+    } catch (e) {
+      // Never drop what the user typed: put the draft back with the reason.
+      setText(draft);
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
     }
@@ -47,6 +54,11 @@ export function Composer({ botId }: ComposerProps) {
 
   return (
     <div className="composer">
+      {error ? (
+        <p className="composer-error" role="alert">
+          Could not send message: {error}
+        </p>
+      ) : null}
       <textarea
         ref={textareaRef}
         className="composer-input"

@@ -275,6 +275,76 @@ test("loadModels disposes the ACP child on success and on failure", async () => 
   for (const pid of pids) await expectExited(pid);
 });
 
+test("a prompt failure does not poison the next turn with a dead child's session", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-poison", displayName: "G", environment: {}, enabled: true,
+    config: {
+      command: fakeCopilotCommand({ promptSequence: ["ok", "failNotFound"], fallbackText: "should not run", argvPath }),
+    },
+  });
+
+  await inst.adapter.sendTurn({ threadId: "g-poison", text: "one" });
+  const first = await waitForCompletion(inst, "g-poison");
+  await inst.adapter.sendTurn({ threadId: "g-poison", text: "two" });
+  await waitForCompletion(inst, "g-poison");
+  await inst.adapter.sendTurn({ threadId: "g-poison", text: "three" });
+  const third = await waitForCompletion(inst, "g-poison");
+
+  const sessionOf = (events: RuntimeEvent[]): string | undefined =>
+    events.find((event): event is RuntimeEvent & { type: "session.started"; sessionId: string } =>
+      event.type === "session.started",
+    )?.sessionId;
+
+  expect(sessionOf(third)).toBeDefined();
+  expect(sessionOf(third)).not.toBe(sessionOf(first));
+  expect(third.filter((event) => event.type === "content.delta").map((event) => (event as { delta: string }).delta).join("")).toContain("pong");
+  expect(third.some((event) => event.type === "turn.completed" && event.ok)).toBe(true);
+  expect(third.some((event) => event.type === "runtime.error")).toBe(false);
+
+  // Two ACP children (the failed one was replaced); no `-p` fallback.
+  const invocations = readInvocations(argvPath);
+  expect(invocations).toHaveLength(2);
+  for (const invocation of invocations) expect(invocation).toEqual(expect.arrayContaining(["--acp"]));
+  await inst.dispose();
+});
+
+test("dispose settles an in-flight turn with exactly one interrupted completion", async () => {
+  const inst = await ghcpDriver.create({
+    instanceId: "g-inflight", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ promptSequence: ["hang"], fallbackText: "should not run" }) },
+  });
+
+  const events: RuntimeEvent[] = [];
+  inst.adapter.onEvent((event) => events.push(event));
+  const streaming = new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("timed out waiting for the first delta")), 5_000);
+    const off = inst.adapter.onEvent((event) => {
+      if (event.type === "content.delta") {
+        clearTimeout(timeout);
+        off();
+        resolve();
+      }
+    });
+  });
+
+  await inst.adapter.sendTurn({ threadId: "g-inflight", text: "hello" });
+  await streaming;
+
+  await inst.dispose();
+  const afterDispose = events.length;
+
+  const completions = events.filter(
+    (event): event is RuntimeEvent & { type: "turn.completed"; ok: boolean; stopReason?: string | null } =>
+      event.type === "turn.completed",
+  );
+  expect(completions).toHaveLength(1);
+  expect(completions[0].ok).toBe(false);
+  expect(completions[0].stopReason).toBe("interrupted");
+  expect(events.some((event) => event.type === "runtime.error")).toBe(false);
+  expect(events).toHaveLength(afterDispose);
+});
+
 test("marks missing CLI as a setup error", async () => {
   const inst = await ghcpDriver.create({
     instanceId: "g-missing", displayName: "G", environment: {}, enabled: true,

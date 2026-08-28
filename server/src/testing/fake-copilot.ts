@@ -6,9 +6,14 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+export type FakePromptMode = "ok" | "failNotFound" | "hang";
+
 export interface FakeCopilotOptions {
   initialize?: "ok" | "fail" | "timeout";
-  prompt?: "ok" | "failNotFound";
+  prompt?: FakePromptMode;
+  /** Per-child prompt outcomes consumed in order; each spawned child restarts
+   * the sequence, and prompts past its end fall back to `prompt`. */
+  promptSequence?: FakePromptMode[];
   fallbackText?: string;
   argvPath?: string;
   /** Verbatim `models` object attached to the `session/new` result. Omit to
@@ -27,6 +32,10 @@ process.stdin.setEncoding("utf8");
 
 const initializeMode = ${JSON.stringify(options.initialize ?? "ok")};
 const promptMode = ${JSON.stringify(options.prompt ?? "ok")};
+const promptSequence = ${JSON.stringify(options.promptSequence ?? [])};
+let promptIndex = 0;
+let sessionCounter = 0;
+const knownSessions = new Set();
 const fallbackText = ${JSON.stringify(options.fallbackText ?? "fallback ok")};
 const argvPath = ${JSON.stringify(options.argvPath ?? null)};
 const sessionModels = ${JSON.stringify(options.sessionModels ?? null)};
@@ -106,15 +115,29 @@ function handle(msg) {
     return;
   }
   if (msg.method === "session/new") {
-    const result = { sessionId: "fake-session-1" };
+    // Session ids are unique per child, so a session cached from a disposed
+    // child can never be silently reused against a fresh one.
+    const sessionId = "fake-session-" + process.pid + "-" + ++sessionCounter;
+    knownSessions.add(sessionId);
+    const result = { sessionId };
     if (sessionModels !== null) result.models = sessionModels;
     send({ jsonrpc: "2.0", id: msg.id, result });
     return;
   }
   if (msg.method === "session/prompt") {
     const sessionId = msg.params && msg.params.sessionId;
-    if (promptMode === "failNotFound") {
+    if (!knownSessions.has(sessionId)) {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32003, message: "unknown session " + sessionId } });
+      return;
+    }
+    const mode = promptIndex < promptSequence.length ? promptSequence[promptIndex++] : promptMode;
+    if (mode === "failNotFound") {
       send({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "prompt resource not found" } });
+      return;
+    }
+    if (mode === "hang") {
+      // Stream one chunk, then never answer: an in-flight turn for the caller.
+      update(sessionId, "po");
       return;
     }
     update(sessionId, "po");

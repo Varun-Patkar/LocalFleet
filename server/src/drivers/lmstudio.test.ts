@@ -1,4 +1,5 @@
 import { test, expect } from "vitest";
+import type { RuntimeEvent } from "@localfleet/shared";
 import { createOpenAiCompatibleDriver, lmstudioDriver } from "./lmstudio.ts";
 import { startFakeOpenAI } from "../testing/fake-openai.ts";
 
@@ -67,5 +68,44 @@ test("sends bearer auth to models and chat but never leaks api keys in errors", 
   ]);
 
   await inst.dispose();
+  await fake.close();
+});
+
+test("dispose settles an in-flight turn with exactly one interrupted completion", async () => {
+  const fake = await startFakeOpenAI({ stallChat: true });
+  const inst = await lmstudioDriver.create({
+    instanceId: "b-inflight", displayName: "B", environment: {}, enabled: true,
+    config: { url: fake.url },
+  });
+
+  const events: RuntimeEvent[] = [];
+  inst.adapter.onEvent((event) => events.push(event));
+  const streaming = new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("timed out waiting for the first delta")), 5_000);
+    const off = inst.adapter.onEvent((event) => {
+      if (event.type === "content.delta") {
+        clearTimeout(timeout);
+        off();
+        resolve();
+      }
+    });
+  });
+
+  await inst.adapter.sendTurn({ threadId: "b-inflight", text: "hi" });
+  await streaming;
+
+  await inst.dispose();
+  const afterDispose = events.length;
+
+  const completions = events.filter(
+    (event): event is RuntimeEvent & { type: "turn.completed"; ok: boolean; stopReason?: string | null } =>
+      event.type === "turn.completed",
+  );
+  expect(completions).toHaveLength(1);
+  expect(completions[0].ok).toBe(false);
+  expect(completions[0].stopReason).toBe("interrupted");
+  expect(events.some((event) => event.type === "runtime.error")).toBe(false);
+  expect(events).toHaveLength(afterDispose);
+
   await fake.close();
 });
