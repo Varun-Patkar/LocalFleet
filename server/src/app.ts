@@ -250,8 +250,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.post<{ Body: { name: string; engine: string; model?: string; system?: string } }>(
     "/bots",
-    async (req) => {
+    async (req, reply) => {
       const { name, engine, model, system } = req.body;
+      if (!registry.hasEngine(engine)) {
+        return reply.code(400).send({ error: "unknown engine" });
+      }
       return store.createBot({ name, engine, model, system });
     },
   );

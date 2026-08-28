@@ -39,6 +39,21 @@ function freshApp() {
   return { dir, bus, registry, store, config, app };
 }
 
+function freshAppWithoutFake() {
+  const dir = mkdtempSync(join(tmpdir(), "lf-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus);
+  const store = openStore(dir);
+  const config = openConfigStore(dir);
+  const app = buildApp({ store, registry, bus, config });
+  cleanups.push(async () => {
+    await app.close();
+    store.close();
+  });
+  return { dir, bus, registry, store, config, app };
+}
+
 test("create bot then run a turn emits and persists the user message first", async () => {
   const { bus, store, app } = freshApp();
   const live: RuntimeEvent[] = [];
@@ -126,6 +141,27 @@ test("config endpoints redact secrets, persist updates, and reload only changed 
   });
   expect(config.read().engines.openaiCompat).toEqual({ url: "https://models.example/v1", apiKey: "secret" });
   expect(reloadEngines).toHaveBeenCalledOnce();
+});
+
+test("bot creation accepts registered fake engines and rejects unknown engines without persisting", async () => {
+  const { app: fakeApp } = freshApp();
+  const known = await fakeApp.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Planner", engine: "fake" },
+  });
+  expect(known.statusCode).toBe(200);
+  expect(known.json()).toMatchObject({ name: "Planner", engine: "fake" });
+
+  const { app: unknownApp, store } = freshAppWithoutFake();
+  const rejected = await unknownApp.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Ghost", engine: "unregistered" },
+  });
+  expect(rejected.statusCode).toBe(400);
+  expect(rejected.json()).toEqual({ error: "unknown engine" });
+  expect(store.listBots()).toEqual([]);
 });
 
 test("config update rejects malformed payloads and unknown default engines without mutating config", async () => {

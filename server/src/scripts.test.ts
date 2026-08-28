@@ -8,6 +8,7 @@ describe("production index", () => {
   test("does not import or register fakeDriver", () => {
     const index = readFileSync(`${repoRoot}server/src/index.ts`, "utf8");
     expect(index).not.toMatch(/fakeDriver/);
+    expect(index).not.toContain("drivers/fake");
   });
 });
 
