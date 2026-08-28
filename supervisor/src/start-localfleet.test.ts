@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { parseReadyFile, runStartLocalFleet } from "../../scripts/start-localfleet.mjs";
+import { parseReadyFile, pnpmInvocation, runStartLocalFleet } from "../../scripts/start-localfleet.mjs";
 import { shouldRemoveOwnedReadyFile, staleReadyTempPaths } from "./ready-file.ts";
 
 describe("parseReadyFile", () => {
@@ -18,6 +18,97 @@ describe("parseReadyFile", () => {
   test("returns null for a different pid", () => {
     expect(parseReadyFile(JSON.stringify({ pid: 41, port: 8799, readyAt: "now" }), 42)).toBeNull();
   });
+});
+
+describe("pnpmInvocation", () => {
+  test("uses cmd.exe with a constant command boundary for detached supervisor on Windows", () => {
+    const env = { ComSpec: "C:/Windows/System32/cmd.exe", LOCALFLEET_DATA_DIR: "C:/tmp/localfleet" };
+
+    expect(pnpmInvocation("win32", env)).toEqual({
+      command: "C:/Windows/System32/cmd.exe",
+      args: ["/d", "/s", "/c", 'pnpm --filter @localfleet/supervisor start'],
+    });
+  });
+
+  test("keeps direct pnpm invocation on POSIX", () => {
+    expect(pnpmInvocation("linux", { LOCALFLEET_DATA_DIR: "/tmp/localfleet" })).toEqual({
+      command: "pnpm",
+      args: ["--filter", "@localfleet/supervisor", "start"],
+    });
+  });
+});
+
+test("threads the provided env into the detached Windows supervisor spawn", async () => {
+  const child = {
+    pid: 4242,
+    once: vi.fn(),
+    unref: vi.fn(),
+  };
+  const spawnProcess = vi.fn(() => child as never);
+  const env = { ComSpec: "C:/Windows/System32/cmd.exe", LOCALFLEET_DATA_DIR: "C:/tmp/localfleet", TEST_TOKEN: "abc123" };
+
+  const exitCode = await runStartLocalFleet({
+    env,
+    platform: "win32",
+    timeoutMs: 10,
+    pollIntervalMs: 1,
+    spawnExistingInstanceFocus: vi.fn(),
+    killTree: vi.fn(async () => {}),
+    readReadyFile: vi.fn(async () => JSON.stringify({ pid: 4242, port: 8799, readyAt: "now" })),
+    readLogTail: vi.fn(async () => ""),
+    pidExists: () => false,
+    now: () => 0,
+    sleep: vi.fn(async () => {}),
+    stdout: { write: vi.fn() },
+    stderr: { write: vi.fn() },
+    openLogFile: vi.fn(() => 77),
+    closeLogFile: vi.fn(),
+    spawnProcess,
+  });
+
+  expect(exitCode).toBe(0);
+  expect(spawnProcess).toHaveBeenCalledWith(
+    "C:/Windows/System32/cmd.exe",
+    ["/d", "/s", "/c", 'pnpm --filter @localfleet/supervisor start'],
+    expect.objectContaining({
+      env,
+      shell: false,
+      detached: true,
+      windowsHide: true,
+    }),
+  );
+});
+
+test("threads the provided env into the existing-instance focus Windows spawn", async () => {
+  const spawnProcess = vi.fn(() => 0 as never);
+  const env = { ComSpec: "C:/Windows/System32/cmd.exe", LOCALFLEET_DATA_DIR: "C:/tmp/localfleet", TEST_TOKEN: "focus123" };
+
+  const exitCode = await runStartLocalFleet({
+    env,
+    platform: "win32",
+    spawnProcess,
+    spawnSupervisor: vi.fn(),
+    killTree: vi.fn(async () => {}),
+    readReadyFile: vi.fn(async () => JSON.stringify({ pid: 55, port: 8799, readyAt: "now" })),
+    readLogTail: vi.fn(async () => ""),
+    pidExists: (pid: number) => pid === 55,
+    now: () => 0,
+    sleep: vi.fn(async () => {}),
+    stdout: { write: vi.fn() },
+    stderr: { write: vi.fn() },
+  });
+
+  expect(exitCode).toBe(0);
+  expect(spawnProcess).toHaveBeenCalledWith(
+    "C:/Windows/System32/cmd.exe",
+    ["/d", "/s", "/c", 'pnpm --filter @localfleet/supervisor start'],
+    expect.objectContaining({
+      env,
+      shell: false,
+      stdio: "inherit",
+      windowsHide: true,
+    }),
+  );
 });
 
 test("kills the spawned process tree and reports log tail on timeout", async () => {
@@ -239,6 +330,95 @@ test("returns success when matching readiness appears during polling and detache
     sleep: vi.fn(async () => {}),
     stdout: { write: vi.fn() },
     stderr: { write: vi.fn() },
+  });
+
+  expect(exitCode).toBe(0);
+  expect(readReadyFile).toHaveBeenCalledTimes(3);
+  expect(child.unref).toHaveBeenCalledOnce();
+});
+
+test("keeps polling on Windows when the detached wrapper exits before Electron writes readiness", async () => {
+  let onExit: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined;
+  const child = {
+    pid: 4242,
+    once: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+      if (event === "exit") {
+        onExit = listener as (code: number | null, signal: NodeJS.Signals | null) => void;
+      }
+    }),
+    unref: vi.fn(),
+  };
+  const readReadyFile = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(JSON.stringify({ pid: 9164, port: 8799, readyAt: "now" }));
+  const sleep = vi.fn(async () => {
+    onExit?.(1, null);
+  });
+
+  const exitCode = await runStartLocalFleet({
+    env: { LOCALFLEET_DATA_DIR: "C:/tmp/localfleet" },
+    platform: "win32",
+    timeoutMs: 20,
+    pollIntervalMs: 10,
+    spawnSupervisor: vi.fn(() => child),
+    spawnExistingInstanceFocus: vi.fn(),
+    killTree: vi.fn(async () => {}),
+    readReadyFile,
+    readLogTail: vi.fn(async () => ""),
+    pidExists: (pid: number) => pid === 9164,
+    now: (() => {
+      let tick = 0;
+      return () => {
+        tick += 10;
+        return tick;
+      };
+    })(),
+    sleep,
+    stdout: { write: vi.fn() },
+    stderr: { write: vi.fn() },
+  });
+
+  expect(exitCode).toBe(0);
+  expect(readReadyFile).toHaveBeenCalledTimes(2);
+  expect(child.unref).toHaveBeenCalledOnce();
+});
+
+test("ignores an unchanged preexisting Windows ready file until a new detached supervisor rewrites it", async () => {
+  const existingReady = JSON.stringify({ pid: 55, port: 8799, readyAt: "existing" });
+  const child = {
+    pid: 4242,
+    once: vi.fn(),
+    unref: vi.fn(),
+  };
+  const readReadyFile = vi
+    .fn()
+    .mockResolvedValueOnce(existingReady)
+    .mockResolvedValueOnce(existingReady)
+    .mockResolvedValueOnce(JSON.stringify({ pid: 9164, port: 8799, readyAt: "new" }));
+
+  const exitCode = await runStartLocalFleet({
+    env: { LOCALFLEET_DATA_DIR: "C:/tmp/localfleet" },
+    platform: "win32",
+    timeoutMs: 30,
+    pollIntervalMs: 10,
+    spawnSupervisor: vi.fn(() => child),
+    spawnExistingInstanceFocus: vi.fn(async () => ({ pid: 9001, kill: vi.fn(), once: vi.fn() })),
+    killTree: vi.fn(async () => {}),
+    readReadyFile,
+    readLogTail: vi.fn(async () => ""),
+    pidExists: (pid: number) => pid === 55 || pid === 9164,
+    now: (() => {
+      let tick = 0;
+      return () => {
+        tick += 10;
+        return tick;
+      };
+    })(),
+    sleep: vi.fn(async () => {}),
+    stdout: { write: vi.fn() },
+    stderr: { write: vi.fn() },
+    focusTimeoutMs: 0,
   });
 
   expect(exitCode).toBe(0);

@@ -59,6 +59,15 @@ export function parseReadyFile(raw, expectedPid) {
   return parsed;
 }
 
+function detachedReadyRecord(raw, platform, expectedPid, pidExists, previousReadyRaw = null) {
+  if (platform === "win32") {
+    const parsed = parseReadyRecord(raw);
+    return parsed && raw !== previousReadyRaw && pidExists(parsed.pid) ? parsed : null;
+  }
+
+  return parseReadyFile(raw, expectedPid);
+}
+
 async function defaultReadReadyFile(readyPath) {
   if (!existsSync(readyPath)) {
     return null;
@@ -97,18 +106,33 @@ function defaultCloseLogFile(fd) {
   closeSync(fd);
 }
 
-function pnpmCommand(platform) {
-  return platform === "win32" ? "pnpm.cmd" : "pnpm";
+const PNPM_START_ARGS = ["--filter", "@localfleet/supervisor", "start"];
+const PNPM_START_COMMAND = "pnpm --filter @localfleet/supervisor start";
+
+export function pnpmInvocation(platform, env = process.env) {
+  if (platform === "win32") {
+    return {
+      command: env.ComSpec || env.COMSPEC || process.env.ComSpec || process.env.COMSPEC || "cmd.exe",
+      args: ["/d", "/s", "/c", PNPM_START_COMMAND],
+    };
+  }
+
+  return {
+    command: "pnpm",
+    args: PNPM_START_ARGS,
+  };
 }
 
-function defaultSpawnSupervisor({ logPath, platform, openLogFile, closeLogFile, spawnProcess }) {
+function defaultSpawnSupervisor({ logPath, platform, env, openLogFile, closeLogFile, spawnProcess }) {
   const logFd = openLogFile(logPath);
+  const invocation = pnpmInvocation(platform, env);
   try {
-    return spawnProcess(pnpmCommand(platform), ["--filter", "@localfleet/supervisor", "start"], {
+    return spawnProcess(invocation.command, invocation.args, {
       cwd: REPO_ROOT,
-      env: process.env,
+      env,
       detached: true,
       stdio: ["ignore", logFd, logFd],
+      shell: false,
       windowsHide: true,
     });
   } finally {
@@ -116,11 +140,13 @@ function defaultSpawnSupervisor({ logPath, platform, openLogFile, closeLogFile, 
   }
 }
 
-function defaultSpawnExistingInstanceFocus({ platform }) {
-  return spawn(pnpmCommand(platform), ["--filter", "@localfleet/supervisor", "start"], {
+function defaultSpawnExistingInstanceFocus({ platform, env, spawnProcess }) {
+  const invocation = pnpmInvocation(platform, env);
+  return spawnProcess(invocation.command, invocation.args, {
     cwd: REPO_ROOT,
-    env: process.env,
+    env,
     stdio: "inherit",
+    shell: false,
     windowsHide: true,
   });
 }
@@ -225,14 +251,15 @@ export async function runStartLocalFleet(options = {}) {
   const spawnProcess = options.spawnProcess ?? spawn;
   const spawnSupervisor =
     options.spawnSupervisor ??
-    ((spawnOptions) => defaultSpawnSupervisor({ ...spawnOptions, platform, openLogFile, closeLogFile, spawnProcess }));
+    ((spawnOptions) => defaultSpawnSupervisor({ ...spawnOptions, platform, env, openLogFile, closeLogFile, spawnProcess }));
   const spawnExistingInstanceFocus =
     options.spawnExistingInstanceFocus ??
-    (() => defaultSpawnExistingInstanceFocus({ platform }));
+    (() => defaultSpawnExistingInstanceFocus({ platform, env, spawnProcess }));
   const killTree = options.killTree ?? killProcessTree;
   const { logPath, readyPath } = resolveLauncherPaths(env);
 
-  const existingReady = parseReadyRecord(await readReadyFile(readyPath));
+  const existingReadyRaw = await readReadyFile(readyPath);
+  const existingReady = parseReadyRecord(existingReadyRaw);
   if (existingReady && pidExists(existingReady.pid)) {
     stdout.write(`LocalFleet is already running (pid ${existingReady.pid}). Focusing existing window.\n`);
     const focusChild = await spawnExistingInstanceFocus();
@@ -293,7 +320,7 @@ export async function runStartLocalFleet(options = {}) {
 
   const deadline = now() + timeoutMs;
   while (now() <= deadline) {
-    const ready = parseReadyFile(await readReadyFile(readyPath), childPid);
+    const ready = detachedReadyRecord(await readReadyFile(readyPath), platform, childPid, pidExists, existingReadyRaw);
     if (ready) {
       child.unref?.();
       stdout.write(`LocalFleet is ready on port ${ready.port}. Detached supervisor pid ${ready.pid}.\n`);
@@ -311,7 +338,7 @@ export async function runStartLocalFleet(options = {}) {
       return 1;
     }
 
-    if (childExit) {
+    if (childExit && platform !== "win32") {
       await killTree(childPid, platform);
       await reportFailure({
         stderr,

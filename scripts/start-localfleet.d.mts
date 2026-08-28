@@ -4,6 +4,11 @@ export interface ReadyFilePayload {
   readyAt: string;
 }
 
+export interface PnpmInvocation {
+  command: string;
+  args: string[];
+}
+
 export interface StartLocalFleetOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -51,5 +56,6 @@ export interface StartLocalFleetOptions {
 }
 
 export function parseReadyFile(raw: string, expectedPid: number): ReadyFilePayload | null;
+export function pnpmInvocation(platform: NodeJS.Platform, env?: NodeJS.ProcessEnv): PnpmInvocation;
 export function killProcessTree(pid: number, platform: NodeJS.Platform): Promise<void>;
 export function runStartLocalFleet(options?: StartLocalFleetOptions): Promise<number>;
