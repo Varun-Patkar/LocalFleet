@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ShieldCheck, ShieldX } from "lucide-react";
 
 export interface PermissionRequest {
   requestId: string;
@@ -43,9 +44,11 @@ export function PermissionCard({ req, onDecide }: PermissionCardProps) {
       ) : null}
       <div className="permission-actions">
         <button type="button" onClick={() => onDecide(req.requestId, { behavior: "allow" })}>
+          <ShieldCheck size={16} aria-hidden="true" />
           Allow
         </button>
         <button type="button" onClick={() => onDecide(req.requestId, { behavior: "deny" })}>
+          <ShieldX size={16} aria-hidden="true" />
           Deny
         </button>
       </div>

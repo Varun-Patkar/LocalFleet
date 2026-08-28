@@ -19,7 +19,7 @@ export function OnboardingSplash({ engines, setupError, onConfigure, onDismiss, 
 
         {setupError && (
           <div role="alert" className="setup-error">
-            <span>Setup failed: {setupError}</span>
+            <span>Could not detect providers: {setupError}</span>
             {onRetry && (
               <button type="button" onClick={onRetry}>
                 Retry

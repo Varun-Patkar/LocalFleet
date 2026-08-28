@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState, useCallback } from "react";
+import { Send } from "lucide-react";
 import { sendTurn } from "../api.ts";
 
 export interface ComposerProps {
@@ -8,12 +9,21 @@ export interface ComposerProps {
 export function Composer({ botId }: ComposerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const adjustHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, []);
 
   async function onSend() {
     const trimmed = text.trim();
     if (!trimmed || !botId || sending) return;
-    setText(""); // optimistic clear
+    setText("");
     setSending(true);
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
     try {
       await sendTurn(botId, trimmed);
     } finally {
@@ -31,16 +41,25 @@ export function Composer({ botId }: ComposerProps) {
   return (
     <div className="composer">
       <textarea
+        ref={textareaRef}
         className="composer-input"
         placeholder={botId ? "Message bot" : "Select a bot to start"}
         value={text}
         disabled={!botId}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          adjustHeight();
+        }}
         onKeyDown={onKeyDown}
         rows={1}
       />
-      <button className="send" onClick={() => void onSend()} disabled={!botId || !text.trim()}>
-        Send
+      <button
+        className="send"
+        onClick={() => void onSend()}
+        disabled={!botId || !text.trim()}
+        aria-label="Send"
+      >
+        <Send size={18} aria-hidden="true" />
       </button>
     </div>
   );

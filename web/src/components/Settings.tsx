@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { X } from "lucide-react";
 import type { EngineDescription } from "@localfleet/shared";
 import {
   putConfig as apiPutConfig,
@@ -102,7 +103,7 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
         <div className="settings-header">
           <h2 id="settings-title">Settings</h2>
           <button type="button" aria-label="Close settings" onClick={onClose}>
-            x
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
 

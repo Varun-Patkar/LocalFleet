@@ -1,3 +1,4 @@
 LocalFleet includes code adapted from OpenMausBot (https://github.com/milind-soni/OpenMausBot),
 licensed under the Apache License 2.0. Adapted modules: driver contracts, the OpenAI-compatible
-and ACP driver patterns, and the container-computer lifecycle. See file headers for details.
+and ACP driver patterns, the container-computer lifecycle, and the stateful bot avatar/motion
+system (BotAvatar component and CSS motion tokens). See file headers for details.

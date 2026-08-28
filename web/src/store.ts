@@ -134,7 +134,7 @@ export const useFleetStore = create<FleetState>((set, get) => ({
       set({ setupError: e instanceof Error ? e.message : String(e), onboardingVisible: true });
     }
   },
-  openSettings: (section) => set({ settingsOpen: true, settingsSection: section ?? null }),
+  openSettings: (section) => set({ settingsOpen: true, settingsSection: section ?? null, onboardingVisible: false }),
   closeSettings: () => set({ settingsOpen: false, settingsSection: null }),
   dismissOnboarding: () => {
     if (get().engines.some((e) => e.state === "available")) {
@@ -142,7 +142,7 @@ export const useFleetStore = create<FleetState>((set, get) => ({
       set({ onboardingVisible: false });
     }
   },
-  showOnboarding: () => set({ onboardingVisible: true }),
+  showOnboarding: () => set({ onboardingVisible: true, settingsOpen: false, settingsSection: null }),
   patchBotAction: async (id, patch) => {
     const updated = await apiPatchBot(id, patch);
     set((state) => ({ bots: state.bots.map((b) => (b.id === id ? updated : b)) }));

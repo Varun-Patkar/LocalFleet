@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
+import { Plus, Settings } from "lucide-react";
 import type { Bot } from "../api.ts";
 import { createBot } from "../api.ts";
 import { useFleetStore, sortBots } from "../store.ts";
 import { BotContextMenu, type BotMenuState } from "./BotContextMenu.tsx";
 import { BotEditor } from "./BotEditor.tsx";
+import { BotAvatar, deriveBotVisualState } from "./BotAvatar.tsx";
 
 export interface SidebarProps {
   activeBot: string | null;
@@ -23,6 +25,7 @@ export function Sidebar({ activeBot, onSelect, onOpenSettings }: SidebarProps) {
   const bots = useFleetStore((s) => s.bots);
   const streaming = useFleetStore((s) => s.streaming);
   const engines = useFleetStore((s) => s.engines);
+  const threads = useFleetStore((s) => s.threads);
   const setBots = useFleetStore((s) => s.setBots);
 
   const [menuState, setMenuState] = useState<BotMenuState | null>(null);
@@ -53,39 +56,45 @@ export function Sidebar({ activeBot, onSelect, onOpenSettings }: SidebarProps) {
 
   return (
     <aside className="sidebar">
-      <button className="new-bot" onClick={onNewBot}>
-        + New bot
+      <button className="new-bot" onClick={onNewBot} aria-label="New bot">
+        <Plus size={16} aria-hidden="true" />
+        New bot
       </button>
       <ul className="contacts">
-        {visibleBots.map((bot) => (
-          <li
-            key={bot.id}
-            className={`contact ${bot.id === activeBot ? "active" : ""}`}
-            tabIndex={0}
-            onClick={() => onSelect(bot.id)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              openMenu({ botId: bot.id, x: e.clientX, y: e.clientY }, e.currentTarget);
-            }}
-            onKeyDown={(e) => {
-              if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
-              e.preventDefault();
-              const rect = e.currentTarget.getBoundingClientRect();
-              openMenu({ botId: bot.id, x: rect.left + 24, y: rect.top + 24 }, e.currentTarget);
-            }}
-          >
-            <div className="contact-top">
-              <span className="contact-name">{bot.name}</span>
-              {bot.unread ? <span className="unread" /> : null}
-            </div>
-            <div className="contact-preview">{preview(bot, streaming)}</div>
-          </li>
-        ))}
+        {visibleBots.map((bot) => {
+          const botEvents = threads[bot.id] ?? [];
+          const avatarState = deriveBotVisualState(botEvents, bot.id === activeBot, bot.unread);
+          return (
+            <li
+              key={bot.id}
+              className={`contact ${bot.id === activeBot ? "active" : ""}`}
+              tabIndex={0}
+              onClick={() => onSelect(bot.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                openMenu({ botId: bot.id, x: e.clientX, y: e.clientY }, e.currentTarget);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                openMenu({ botId: bot.id, x: rect.left + 24, y: rect.top + 24 }, e.currentTarget);
+              }}
+            >
+              <div className="contact-top">
+                <BotAvatar name={bot.name} state={avatarState} size={28} />
+                <span className="contact-name">{bot.name}</span>
+                {bot.unread ? <span className="unread" /> : null}
+              </div>
+              <div className="contact-preview">{preview(bot, streaming)}</div>
+            </li>
+          );
+        })}
       </ul>
 
       {onOpenSettings && (
         <button className="settings-gear" aria-label="Open settings" onClick={onOpenSettings}>
-          ⚙
+          <Settings size={18} aria-hidden="true" />
         </button>
       )}
 

@@ -31,3 +31,9 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Visual verification screenshots (generated, not tracked)
+docs/screenshots/
+
+# Playwright MCP
+.playwright-mcp/

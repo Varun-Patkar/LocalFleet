@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Plus, Trash2 } from "lucide-react";
 import { createRoutine, deleteRoutine, listRoutines, type Routine } from "../api.ts";
 
 export interface RoutinesProps {
@@ -37,8 +38,8 @@ export function Routines({ botId }: RoutinesProps) {
             <span>
               {r.prompt} · every {Math.round(r.intervalMs / 60_000)}m
             </span>
-            <button type="button" onClick={() => void remove(r.id)}>
-              Delete
+            <button type="button" onClick={() => void remove(r.id)} aria-label="Delete routine">
+              <Trash2 size={14} aria-hidden="true" />
             </button>
           </li>
         ))}
@@ -56,7 +57,8 @@ export function Routines({ botId }: RoutinesProps) {
           onChange={(e) => setIntervalMin(Number(e.target.value))}
         />
         <span>min</span>
-        <button type="button" onClick={() => void add()}>
+        <button type="button" onClick={() => void add()} aria-label="Add routine">
+          <Plus size={16} aria-hidden="true" />
           Add
         </button>
       </div>
