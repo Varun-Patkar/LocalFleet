@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { X, Copy, Check, CircleAlert, ExternalLink } from "lucide-react";
 import type { EngineDescription } from "@localfleet/shared";
 import {
   putConfig as apiPutConfig,
@@ -197,51 +197,69 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
                 {ghcpEngine.version && (
                   <span className="version">Version: {ghcpEngine.version}</span>
                 )}
-                {ghcpEngine.install?.command && (
-                  <div className="field">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const platform = resolvePlatform();
-                        const cmd =
-                          ghcpEngine.install?.command?.[platform] ??
-                          Object.values(ghcpEngine.install?.command ?? {})[0] ??
-                          "";
-                        void copyToClipboard("install", cmd);
-                      }}
-                    >
-                      {copyResult?.key === "install"
-                        ? copyResult.ok
-                          ? "Copied!"
-                          : "Copy failed"
-                        : "Copy install command"}
-                    </button>
+                {(ghcpEngine.install?.command || ghcpEngine.install?.signInCommand || ghcpEngine.install?.docsUrl) && (
+                  <div className="action-cluster">
+                    {ghcpEngine.install?.command && (
+                      <button
+                        type="button"
+                        className={`action-btn${copyResult?.key === "install" ? (copyResult.ok ? " action-btn--success" : " action-btn--failure") : ""}`}
+                        aria-label={
+                          copyResult?.key === "install"
+                            ? copyResult.ok
+                              ? "Copied install command"
+                              : "Copy install command failed"
+                            : "Copy install command"
+                        }
+                        onClick={() => {
+                          const platform = resolvePlatform();
+                          const cmd =
+                            ghcpEngine.install?.command?.[platform] ??
+                            Object.values(ghcpEngine.install?.command ?? {})[0] ??
+                            "";
+                          void copyToClipboard("install", cmd);
+                        }}
+                      >
+                        {copyResult?.key === "install"
+                          ? copyResult.ok
+                            ? <><Check size={14} aria-hidden="true" /> Copied!</>
+                            : <><CircleAlert size={14} aria-hidden="true" /> Copy failed</>
+                          : <><Copy size={14} aria-hidden="true" /> Copy install</>}
+                      </button>
+                    )}
+                    {ghcpEngine.install?.signInCommand && (
+                      <button
+                        type="button"
+                        className={`action-btn${copyResult?.key === "signin" ? (copyResult.ok ? " action-btn--success" : " action-btn--failure") : ""}`}
+                        aria-label={
+                          copyResult?.key === "signin"
+                            ? copyResult.ok
+                              ? "Copied sign-in command"
+                              : "Copy sign-in command failed"
+                            : "Copy sign-in command"
+                        }
+                        onClick={() =>
+                          void copyToClipboard("signin", ghcpEngine.install!.signInCommand!)
+                        }
+                      >
+                        {copyResult?.key === "signin"
+                          ? copyResult.ok
+                            ? <><Check size={14} aria-hidden="true" /> Copied!</>
+                            : <><CircleAlert size={14} aria-hidden="true" /> Copy failed</>
+                          : <><Copy size={14} aria-hidden="true" /> Copy sign-in</>}
+                      </button>
+                    )}
+                    {ghcpEngine.install?.docsUrl && (
+                      <a
+                        href={ghcpEngine.install.docsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="action-link"
+                        aria-label="Docs"
+                      >
+                        Docs <ExternalLink size={13} aria-hidden="true" />
+                      </a>
+                    )}
                   </div>
-                )}
-                {ghcpEngine.install?.signInCommand && (
-                  <div className="field">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyToClipboard("signin", ghcpEngine.install!.signInCommand!)
-                      }
-                    >
-                      {copyResult?.key === "signin"
-                        ? copyResult.ok
-                          ? "Copied!"
-                          : "Copy failed"
-                        : "Copy sign-in command"}
-                    </button>
-                  </div>
-                )}
-                {ghcpEngine.install?.docsUrl && (
-                  <a
-                    href={ghcpEngine.install.docsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Docs
-                  </a>
                 )}
               </section>
             )}

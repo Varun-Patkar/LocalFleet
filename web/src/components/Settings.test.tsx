@@ -186,20 +186,33 @@ test("shows provider refresh error after successful save if loadSetup fails", as
   );
 });
 
-test("GHCP install command copy button is present", async () => {
+test("GHCP install command copy button has action-btn class and icon", async () => {
   render(<Settings onClose={vi.fn()} api={makeApi()} />);
   await waitFor(() => {
-    expect(screen.getByRole("button", { name: /copy install command/i })).toBeInTheDocument();
+    const btn = screen.getByRole("button", { name: /copy install command/i });
+    expect(btn).toBeInTheDocument();
+    expect(btn).toHaveClass("action-btn");
   });
 });
 
-test("GHCP docs link is a normal external anchor with correct href", async () => {
+test("GHCP action cluster renders copy-install, copy-sign-in, and docs link", async () => {
+  render(<Settings onClose={vi.fn()} api={makeApi()} />);
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: /copy install command/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /copy sign-in command/i })).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: /docs/i });
+    expect(link).toHaveClass("action-link");
+  });
+});
+
+test("GHCP docs link is styled action-link with correct external attributes", async () => {
   render(<Settings onClose={vi.fn()} api={makeApi()} />);
   await waitFor(() => {
     const link = screen.getByRole("link", { name: /docs/i });
     expect(link).toHaveAttribute("href", "https://cli.github.com");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link).toHaveClass("action-link");
   });
 });
 
@@ -211,7 +224,7 @@ test("onOpenOnboarding callback is wired to provider setup button", async () => 
   expect(onOpenOnboarding).toHaveBeenCalled();
 });
 
-test("clipboard failure shows Copy failed inline on the button", async () => {
+test("clipboard failure shows failure state on action-btn", async () => {
   vi.stubGlobal("navigator", {
     ...navigator,
     clipboard: { writeText: vi.fn().mockRejectedValue(new Error("not allowed")) },
@@ -223,7 +236,9 @@ test("clipboard failure shows Copy failed inline on the button", async () => {
     fireEvent.click(screen.getByRole("button", { name: /copy install command/i }));
   });
 
-  expect(screen.getByRole("button", { name: /copy failed/i })).toBeInTheDocument();
+  const failBtn = screen.getByRole("button", { name: /copy install command failed/i });
+  expect(failBtn).toBeInTheDocument();
+  expect(failBtn).toHaveClass("action-btn--failure");
 });
 
 test("resolvePlatform returns win32 for Windows userAgentData", () => {

@@ -1,5 +1,5 @@
 import { test, expect, vi, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { OnboardingSplash } from "./OnboardingSplash.tsx";
 import type { EngineDescription } from "@localfleet/shared";
 
@@ -8,6 +8,7 @@ const unavailableEngine: EngineDescription = {
   displayName: "LM Studio",
   access: "custom",
   state: "unavailable",
+  install: { docsUrl: "https://lmstudio.ai" },
   models: { default: "llama3", options: [] },
 };
 
@@ -16,6 +17,15 @@ const availableEngine: EngineDescription = {
   displayName: "GitHub Copilot",
   access: "subscription",
   state: "available",
+  install: {
+    command: {
+      win32: "winget install GitHub.GitHubCLI",
+      darwin: "brew install gh",
+      linux: "apt install gh",
+    },
+    signInCommand: "gh auth login",
+    docsUrl: "https://cli.github.com",
+  },
   models: { default: "gpt-4o", options: [] },
 };
 
@@ -49,7 +59,7 @@ test("dismiss button is enabled and calls onDismiss when a provider is available
   render(
     <OnboardingSplash
       engines={[availableEngine]}
-      onConfigure={vi.fn()}
+      onConfigure={onDismiss}
       onDismiss={onDismiss}
     />,
   );
@@ -68,7 +78,7 @@ test("configure button calls onConfigure with the engine identifier", () => {
       onDismiss={vi.fn()}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: /configure/i }));
+  fireEvent.click(screen.getByRole("button", { name: /configure lm studio/i }));
   expect(onConfigure).toHaveBeenCalledWith("lmstudio");
 });
 
@@ -109,4 +119,78 @@ test("retry button calls onRetry when setupError is present", () => {
   );
   fireEvent.click(screen.getByRole("button", { name: /retry/i }));
   expect(onRetry).toHaveBeenCalled();
+});
+
+test("GHCP row shows copy-install, copy-sign-in, docs, and configure actions", () => {
+  render(
+    <OnboardingSplash
+      engines={[availableEngine]}
+      onConfigure={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("button", { name: /copy github copilot install command/i })).toHaveClass("action-btn");
+  expect(screen.getByRole("button", { name: /copy github copilot sign-in command/i })).toHaveClass("action-btn");
+  const link = screen.getByRole("link", { name: /github copilot docs/i });
+  expect(link).toHaveClass("action-link");
+  expect(link).toHaveAttribute("href", "https://cli.github.com");
+  expect(link).toHaveAttribute("target", "_blank");
+  expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  expect(screen.getByRole("button", { name: /configure github copilot/i })).toBeInTheDocument();
+});
+
+test("LM Studio row shows docs and configure but no copy-install (no command)", () => {
+  render(
+    <OnboardingSplash
+      engines={[unavailableEngine]}
+      onConfigure={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: /copy lm studio install/i })).not.toBeInTheDocument();
+  const link = screen.getByRole("link", { name: /lm studio docs/i });
+  expect(link).toHaveAttribute("href", "https://lmstudio.ai");
+  expect(screen.getByRole("button", { name: /configure lm studio/i })).toBeInTheDocument();
+});
+
+test("onboarding clipboard failure sets failure class inline", async () => {
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { writeText: vi.fn().mockRejectedValue(new Error("not allowed")) },
+  });
+  render(
+    <OnboardingSplash
+      engines={[availableEngine]}
+      onConfigure={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /copy github copilot install command/i }));
+  });
+
+  const failBtn = screen.getByRole("button", { name: /copy github copilot install command failed/i });
+  expect(failBtn).toHaveClass("action-btn--failure");
+});
+
+test("onboarding clipboard success sets success class inline", async () => {
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+  });
+  render(
+    <OnboardingSplash
+      engines={[availableEngine]}
+      onConfigure={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /copy github copilot install command/i }));
+  });
+
+  const successBtn = screen.getByRole("button", { name: /copied github copilot install command/i });
+  expect(successBtn).toHaveClass("action-btn--success");
 });

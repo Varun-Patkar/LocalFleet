@@ -996,6 +996,87 @@ body {
   margin-left: 8px;
 }
 
+/* ── Action Cluster (shared provider actions) ─────────────── */
+.action-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.action-btn:hover {
+  background: var(--bg-elevated);
+}
+
+.action-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.action-btn:active {
+  background: #1b2026;
+}
+
+.action-btn--success {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.action-btn--failure {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.action-btn svg {
+  flex-shrink: 0;
+}
+
+.action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+
+.action-link:hover {
+  color: var(--text);
+}
+
+.action-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.action-link svg {
+  flex-shrink: 0;
+}
+
 .settings-footer {
   display: flex;
   gap: 8px;
@@ -1086,6 +1167,7 @@ body {
 
 .provider-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
@@ -1115,19 +1197,8 @@ body {
   color: var(--error);
 }
 
-.provider-row button {
-  padding: 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-standard);
-}
-
-.provider-row button:hover {
-  background: var(--bg-elevated);
+.provider-row .action-cluster {
+  flex-shrink: 0;
 }
 
 .onboarding-footer {
@@ -1362,6 +1433,8 @@ body {
   .new-bot-dialog,
   .bot-editor,
   .streaming-caret,
+  .action-btn,
+  .action-link,
   [data-state="thinking"] .bot-avatar__motion,
   [data-state="working"] .bot-avatar__motion,
   [data-state="error"] .bot-avatar__motion,

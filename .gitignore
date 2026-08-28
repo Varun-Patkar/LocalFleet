@@ -35,5 +35,8 @@ Thumbs.db
 # Visual verification screenshots (generated, not tracked)
 docs/screenshots/
 
+# Task reports (generated, not tracked)
+task-*-report.md
+
 # Playwright MCP
 .playwright-mcp/
