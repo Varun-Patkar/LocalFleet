@@ -259,3 +259,18 @@ test("bot routes patch allowlisted presentation fields, delete bots, and duplica
   const missingDuplicate = await app.inject({ method: "POST", url: "/bots/nope/duplicate" });
   expect(missingDuplicate.statusCode).toBe(404);
 });
+
+test("duplicate rejects a stored bot whose engine is no longer registered", async () => {
+  const { app, store } = freshAppWithoutFake();
+  const source = store.createBot({
+    name: "Planner",
+    engine: "fake",
+    model: "fake-1",
+    system: "stay focused",
+  });
+
+  const duplicate = await app.inject({ method: "POST", url: `/bots/${source.id}/duplicate` });
+  expect(duplicate.statusCode).toBe(400);
+  expect(duplicate.json()).toEqual({ error: "unknown engine" });
+  expect(store.listBots()).toEqual([source]);
+});

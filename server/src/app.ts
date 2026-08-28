@@ -276,6 +276,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.post<{ Params: { botId: string } }>("/bots/:botId/duplicate", async (req, reply) => {
     const source = store.getBot(req.params.botId);
     if (!source) return reply.code(404).send({ error: "bot not found" });
+    if (!registry.hasEngine(source.engine)) {
+      return reply.code(400).send({ error: "unknown engine" });
+    }
     return store.createBot({
       name: `${source.name} copy`,
       engine: source.engine,
