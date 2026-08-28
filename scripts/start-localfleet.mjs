@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_TIMEOUT_MS = 45_000;
+const DEFAULT_FOCUS_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_INTERVAL_MS = 250;
 const READY_FILENAME = "supervisor-ready.json";
 
@@ -87,39 +88,82 @@ function defaultSleep(ms) {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 }
 
+function defaultOpenLogFile(logPath) {
+  mkdirSync(dirname(logPath), { recursive: true });
+  return openSync(logPath, "a");
+}
+
+function defaultCloseLogFile(fd) {
+  closeSync(fd);
+}
+
 function pnpmCommand(platform) {
   return platform === "win32" ? "pnpm.cmd" : "pnpm";
 }
 
-function defaultSpawnSupervisor({ logPath, platform }) {
-  mkdirSync(dirname(logPath), { recursive: true });
-  const logFd = openSync(logPath, "a");
+function defaultSpawnSupervisor({ logPath, platform, openLogFile, closeLogFile, spawnProcess }) {
+  const logFd = openLogFile(logPath);
+  try {
+    return spawnProcess(pnpmCommand(platform), ["--filter", "@localfleet/supervisor", "start"], {
+      cwd: REPO_ROOT,
+      env: process.env,
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      windowsHide: true,
+    });
+  } finally {
+    closeLogFile(logFd);
+  }
+}
+
+function defaultSpawnExistingInstanceFocus({ platform }) {
   return spawn(pnpmCommand(platform), ["--filter", "@localfleet/supervisor", "start"], {
     cwd: REPO_ROOT,
     env: process.env,
-    detached: true,
-    stdio: ["ignore", logFd, logFd],
+    stdio: "inherit",
     windowsHide: true,
   });
 }
 
-function defaultSpawnExistingInstanceFocus({ platform }) {
-  return new Promise((resolveExit, rejectExit) => {
-    const child = spawn(pnpmCommand(platform), ["--filter", "@localfleet/supervisor", "start"], {
-      cwd: REPO_ROOT,
-      env: process.env,
-      stdio: "inherit",
-      windowsHide: true,
-    });
-    child.once("error", rejectExit);
-    child.once("exit", (code, signal) => {
-      if (code === 0) {
-        resolveExit(0);
-        return;
-      }
-      rejectExit(new Error(`focus launcher exited with code ${code ?? "null"} signal ${signal ?? "null"}`));
-    });
+async function waitForExistingInstanceFocus({ child, focusTimeoutMs, pollIntervalMs, killTree, platform, now, sleep }) {
+  if (typeof child === "number") {
+    return child === 0
+      ? { kind: "focused" }
+      : { kind: "error", error: new Error(`focus launcher exited with code ${child}`) };
+  }
+
+  let childExit = null;
+  let childError = null;
+  child.once?.("exit", (code, signal) => {
+    childExit = { code, signal };
   });
+  child.once?.("error", (error) => {
+    childError = error;
+  });
+
+  const deadline = now() + focusTimeoutMs;
+  while (now() <= deadline) {
+    if (childError) {
+      return { kind: "error", error: childError };
+    }
+    if (childExit) {
+      if (childExit.code === 0) {
+        return { kind: "focused" };
+      }
+      return {
+        kind: "error",
+        error: new Error(`focus launcher exited with code ${childExit.code ?? "null"} signal ${childExit.signal ?? "null"}`),
+      };
+    }
+    await sleep(pollIntervalMs);
+  }
+
+  if (child.pid) {
+    await killTree(child.pid, platform);
+  } else {
+    child.kill?.();
+  }
+  return { kind: "timeout" };
 }
 
 export async function killProcessTree(pid, platform) {
@@ -167,6 +211,7 @@ export async function runStartLocalFleet(options = {}) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const focusTimeoutMs = options.focusTimeoutMs ?? DEFAULT_FOCUS_TIMEOUT_MS;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
@@ -175,7 +220,12 @@ export async function runStartLocalFleet(options = {}) {
   const pidExists = options.pidExists ?? defaultPidExists;
   const readReadyFile = options.readReadyFile ?? defaultReadReadyFile;
   const readLogTail = options.readLogTail ?? defaultReadLogTail;
-  const spawnSupervisor = options.spawnSupervisor ?? ((spawnOptions) => defaultSpawnSupervisor({ ...spawnOptions, platform }));
+  const openLogFile = options.openLogFile ?? defaultOpenLogFile;
+  const closeLogFile = options.closeLogFile ?? defaultCloseLogFile;
+  const spawnProcess = options.spawnProcess ?? spawn;
+  const spawnSupervisor =
+    options.spawnSupervisor ??
+    ((spawnOptions) => defaultSpawnSupervisor({ ...spawnOptions, platform, openLogFile, closeLogFile, spawnProcess }));
   const spawnExistingInstanceFocus =
     options.spawnExistingInstanceFocus ??
     (() => defaultSpawnExistingInstanceFocus({ platform }));
@@ -185,10 +235,42 @@ export async function runStartLocalFleet(options = {}) {
   const existingReady = parseReadyRecord(await readReadyFile(readyPath));
   if (existingReady && pidExists(existingReady.pid)) {
     stdout.write(`LocalFleet is already running (pid ${existingReady.pid}). Focusing existing window.\n`);
-    return await spawnExistingInstanceFocus();
+    const focusChild = await spawnExistingInstanceFocus();
+    const focusResult = await waitForExistingInstanceFocus({
+      child: focusChild,
+      focusTimeoutMs,
+      pollIntervalMs,
+      killTree,
+      platform,
+      now,
+      sleep,
+    });
+    if (focusResult.kind === "focused") {
+      return 0;
+    }
+    if (focusResult.kind === "error") {
+      await reportFailure({
+        stderr,
+        message: `LocalFleet existing-instance focus failed: ${focusResult.error.message}`,
+        logPath,
+        readLogTail,
+      });
+      return 1;
+    }
   }
 
-  const child = await spawnSupervisor({ logPath, readyPath, env, platform });
+  let child;
+  try {
+    child = await spawnSupervisor({ logPath, readyPath, env, platform });
+  } catch (error) {
+    await reportFailure({
+      stderr,
+      message: error instanceof Error ? error.message : String(error),
+      logPath,
+      readLogTail,
+    });
+    return 1;
+  }
   const childPid = child?.pid;
   if (!childPid) {
     await reportFailure({

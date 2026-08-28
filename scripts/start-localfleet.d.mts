@@ -8,6 +8,7 @@ export interface StartLocalFleetOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   timeoutMs?: number;
+  focusTimeoutMs?: number;
   pollIntervalMs?: number;
   stdout?: { write(chunk: string): void };
   stderr?: { write(chunk: string): void };
@@ -16,6 +17,9 @@ export interface StartLocalFleetOptions {
   pidExists?: (pid: number) => boolean;
   readReadyFile?: (readyPath: string) => Promise<string | null>;
   readLogTail?: (logPath: string) => Promise<string>;
+  openLogFile?: (logPath: string) => number;
+  closeLogFile?: (fd: number) => void;
+  spawnProcess?: typeof import("node:child_process").spawn;
   spawnSupervisor?: (options: {
     logPath: string;
     readyPath: string;
@@ -32,7 +36,17 @@ export interface StartLocalFleetOptions {
     once?(event: "error", listener: (error: Error) => void): void;
     unref?(): void;
   }>;
-  spawnExistingInstanceFocus?: () => Promise<number>;
+  spawnExistingInstanceFocus?: () => number | {
+    pid?: number;
+    kill?(): void;
+    once?(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+    once?(event: "error", listener: (error: Error) => void): void;
+  } | Promise<number | {
+    pid?: number;
+    kill?(): void;
+    once?(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+    once?(event: "error", listener: (error: Error) => void): void;
+  }>;
   killTree?: (pid: number, platform: NodeJS.Platform) => Promise<void>;
 }
 

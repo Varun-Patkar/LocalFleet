@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HarnessProcess } from "./harness-process.ts";
+import { shouldRemoveOwnedReadyFile, staleReadyTempPaths } from "./ready-file.ts";
 import { runShutdown } from "./shutdown.ts";
 import { APP_URL, classifyNavigationTarget, classifyOpenLinkTarget } from "./url-policy.ts";
 import { createWindowLifecycle, type WindowLifecycle } from "./window-lifecycle.ts";
@@ -21,7 +22,9 @@ let lifecycle: WindowLifecycle | undefined;
 let exitPromise: Promise<void> | undefined;
 
 function clearStaleReadyFile(): void {
-  rmSync(`${READY_PATH}.tmp`, { force: true });
+  for (const tempPath of staleReadyTempPaths(READY_PATH, process.pid)) {
+    rmSync(tempPath, { force: true });
+  }
   rmSync(READY_PATH, { force: true });
 }
 
@@ -45,12 +48,11 @@ function removeOwnedReadyFile(): void {
   }
 
   try {
-    const parsed = JSON.parse(readFileSync(READY_PATH, "utf8")) as { pid?: unknown };
-    if (parsed.pid === process.pid) {
+    if (shouldRemoveOwnedReadyFile(readFileSync(READY_PATH, "utf8"), process.pid)) {
       rmSync(READY_PATH, { force: true });
     }
-  } catch {
-    rmSync(READY_PATH, { force: true });
+  } catch (error) {
+    console.warn("LocalFleet supervisor could not verify ready-file ownership during cleanup", error);
   }
 }
 
