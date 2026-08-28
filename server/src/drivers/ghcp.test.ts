@@ -2,6 +2,14 @@ import { test, expect } from "vitest";
 import { ghcpDriver } from "./ghcp.ts";
 import { fakeCopilotCommand } from "../testing/fake-copilot.ts";
 
+test("probe returns available after a bounded ACP initialize", async () => {
+  await expect(ghcpDriver.probe?.({ command: fakeCopilotCommand() }, {})).resolves.toEqual({
+    state: "available",
+    authenticated: true,
+    billing: "subscription",
+  });
+});
+
 test("ACP handshake then streamed assistant text", async () => {
   const inst = await ghcpDriver.create({
     instanceId: "g1", displayName: "G", environment: {}, enabled: true,

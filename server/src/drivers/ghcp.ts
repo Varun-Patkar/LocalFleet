@@ -58,6 +58,42 @@ function decodeConfig(raw: unknown): GhcpConfig {
   };
 }
 
+function spawnInvocation(config: GhcpConfig, mcpConfigPath: string | null): { cmd: string; args: string[] } {
+  const command = config.command ?? DEFAULT_COMMAND;
+  const extra = [
+    ...(mcpConfigPath ? ["--additional-mcp-config", mcpConfigPath] : []),
+    ...(config.extraMcpConfigPath ? ["--additional-mcp-config", config.extraMcpConfigPath] : []),
+  ];
+  if (/\.(mjs|cjs|js)$/.test(command)) {
+    return { cmd: process.execPath, args: [command, ...ACP_ARGS, ...extra] };
+  }
+  return { cmd: command, args: [...ACP_ARGS, ...extra] };
+}
+
+async function probeGhcp(config: GhcpConfig, environment: Record<string, string>): Promise<ProviderSnapshot> {
+  const client = spawnAcp(spawnInvocation(config, null).cmd, spawnInvocation(config, null).args, {
+    cwd: homedir(),
+    env: { ...process.env, ...environment },
+  });
+  try {
+    await client.request(
+      "initialize",
+      { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } } },
+      INIT_TIMEOUT,
+    );
+    return { state: "available", authenticated: true, billing: "subscription" };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      state: "unavailable",
+      authenticated: false,
+      reason: message,
+    };
+  } finally {
+    client.dispose();
+  }
+}
+
 /** Build a temp MCP config JSON from a turn's integrations for #3889's
  * `--additional-mcp-config`. Returns null when the turn carries none. */
 function writeAdditionalMcpConfig(turn: SendTurnInput): string | null {
@@ -124,6 +160,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
   decodeConfig,
   defaultConfig: () => decodeConfig({}),
   models: DEFAULT_MODELS,
+  probe: probeGhcp,
 
   async create(input: DriverCreateInput<GhcpConfig>): Promise<ProviderInstance> {
     const config = decodeConfig(input.config);
@@ -151,17 +188,6 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
 
     // The command may be a bare binary ("copilot") or a path to a Node script
     // (the fake CLI). A `.mjs`/`.js` command is run with the current Node.
-    const spawnInvocation = (mcpConfigPath: string | null): { cmd: string; args: string[] } => {
-      const extra = [
-        ...(mcpConfigPath ? ["--additional-mcp-config", mcpConfigPath] : []),
-        ...(config.extraMcpConfigPath ? ["--additional-mcp-config", config.extraMcpConfigPath] : []),
-      ];
-      if (/\.(mjs|cjs|js)$/.test(command)) {
-        return { cmd: process.execPath, args: [command, ...ACP_ARGS, ...extra] };
-      }
-      return { cmd: command, args: [...ACP_ARGS, ...extra] };
-    };
-
     const routeUpdate = (params: any): void => {
       const threadId = sessionThreads.get(params?.sessionId);
       if (!threadId) return;
@@ -231,7 +257,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       }
       clientReady = (async () => {
         const mcpConfigPath = writeAdditionalMcpConfig(turn);
-        const { cmd, args } = spawnInvocation(mcpConfigPath);
+        const { cmd, args } = spawnInvocation(config, mcpConfigPath);
         const c = spawnAcp(cmd, args, {
           cwd: turn.cwd ?? homedir(),
           env: { ...process.env, ...input.environment },
