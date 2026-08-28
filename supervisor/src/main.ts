@@ -3,12 +3,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HarnessProcess } from "./harness-process.ts";
 import { runShutdown } from "./shutdown.ts";
+import { APP_URL, classifyNavigationTarget, classifyOpenLinkTarget } from "./url-policy.ts";
 import { createWindowLifecycle, type WindowLifecycle } from "./window-lifecycle.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
 const HARNESS_PORT = 8799;
-const APP_URL = `http://127.0.0.1:${HARNESS_PORT}`;
 
 const harness = new HarnessProcess(HARNESS_PORT);
 let tray: Tray | undefined;
@@ -16,38 +16,22 @@ let mainWindow: BrowserWindow | undefined;
 let lifecycle: WindowLifecycle | undefined;
 let exitPromise: Promise<void> | undefined;
 
-function isInternalAppUrl(target: string): boolean {
-  try {
-    const appUrl = new URL(APP_URL);
-    const url = new URL(target);
-    return url.origin === appUrl.origin;
-  } catch {
-    return false;
-  }
-}
-
-function isExternalHttpUrl(target: string): boolean {
-  try {
-    const url = new URL(target);
-    return (url.protocol === "http:" || url.protocol === "https:") && !isInternalAppUrl(target);
-  } catch {
-    return false;
-  }
-}
-
 function installExternalNavigationHandlers(window: BrowserWindow): void {
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (isExternalHttpUrl(url)) {
+    if (classifyNavigationTarget(url) === "external-http") {
       void shell.openExternal(url);
       return { action: "deny" };
     }
 
-    return { action: isInternalAppUrl(url) ? "allow" : "deny" };
+    return { action: classifyNavigationTarget(url) === "internal" ? "allow" : "deny" };
   });
 
   window.webContents.on("will-navigate", (event, url) => {
-    if (isExternalHttpUrl(url)) {
+    const disposition = classifyNavigationTarget(url);
+    if (disposition !== "internal") {
       event.preventDefault();
+    }
+    if (disposition === "external-http") {
       void shell.openExternal(url);
     }
   });
@@ -96,11 +80,14 @@ function installContextMenu(window: BrowserWindow): void {
         {
           label: "Open Link",
           click: () => {
-            if (isExternalHttpUrl(params.linkURL)) {
+            const disposition = classifyOpenLinkTarget(params.linkURL);
+            if (disposition === "external-http") {
               void shell.openExternal(params.linkURL);
               return;
             }
-            void window.loadURL(params.linkURL);
+            if (disposition === "internal") {
+              void window.loadURL(params.linkURL);
+            }
           },
         },
         {

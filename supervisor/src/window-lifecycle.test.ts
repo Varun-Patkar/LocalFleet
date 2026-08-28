@@ -42,7 +42,35 @@ test("close stops hiding once quit has begun", () => {
 test("show restores minimized windows before showing and focusing", () => {
   const window = createWindowPort({ isMinimized: true });
   const lifecycle = createWindowLifecycle(window);
+  lifecycle.markReady();
 
+  lifecycle.show();
+
+  expect(window.restore).toHaveBeenCalledOnce();
+  expect(window.show).toHaveBeenCalledOnce();
+  expect(window.focus).toHaveBeenCalledOnce();
+  expect(lifecycle.state).toBe("ready");
+});
+
+test("show is a no-op while the lifecycle is still starting", () => {
+  const window = createWindowPort({ isMinimized: true });
+  const lifecycle = createWindowLifecycle(window);
+
+  lifecycle.show();
+
+  expect(window.restore).not.toHaveBeenCalled();
+  expect(window.show).not.toHaveBeenCalled();
+  expect(window.focus).not.toHaveBeenCalled();
+  expect(lifecycle.state).toBe("starting");
+});
+
+test("show works after markReady even if the lifecycle started hidden", () => {
+  const window = createWindowPort({ isMinimized: true });
+  const lifecycle = createWindowLifecycle(window);
+  const event = { preventDefault: vi.fn() };
+
+  lifecycle.markReady();
+  lifecycle.handleClose(event);
   lifecycle.show();
 
   expect(window.restore).toHaveBeenCalledOnce();
