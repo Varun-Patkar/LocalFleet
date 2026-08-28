@@ -1229,7 +1229,8 @@ body {
 }
 
 .provider-row .action-cluster {
-  flex-shrink: 0;
+  flex: 1 1 100%;
+  min-width: 0;
 }
 
 .onboarding-footer {

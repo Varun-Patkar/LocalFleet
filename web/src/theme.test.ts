@@ -79,6 +79,16 @@ test("drawers sit above the backdrop and below modal surfaces", () => {
   expect(value("--z-modal")).toBeLessThan(value("--z-onboarding"));
 });
 
+test("provider-row action cluster fills row width and shrinks on narrow viewports", () => {
+  const b = block(css, ".provider-row .action-cluster {");
+  // flex-shrink:0 would preserve max-content width and clip on 390 px mobile
+  expect(b).not.toMatch(/flex-shrink\s*:\s*0/);
+  // must span the full available width so buttons wrap inside the content box
+  expect(b).toMatch(/flex\s*:\s*1\s+1\s+100%|width\s*:\s*100%|flex-basis\s*:\s*100%/);
+  // must allow sub-content squeezing (prevents implicit overflow)
+  expect(b).toMatch(/min-width\s*:\s*0/);
+});
+
 test("the chat header keeps the 60px Electron overlay height", () => {
   expect(css).toMatch(/--header-h:\s*60px/);
 });
