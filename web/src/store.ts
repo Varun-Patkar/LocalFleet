@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import type { RuntimeEvent, EngineDescription } from "@localfleet/shared";
-import type { Bot, BotPatch, PublicConfig } from "./api.ts";
+import type { Bot, BotPatch, CreateBotInput, PublicConfig } from "./api.ts";
 import {
   getThread, listEngines, getConfig,
+  createBot as apiCreateBot,
   patchBot as apiPatchBot, deleteBot as apiDeleteBot, duplicateBot as apiDuplicateBot,
 } from "./api.ts";
 
@@ -78,6 +79,7 @@ export interface FleetState {
   closeSettings(): void;
   dismissOnboarding(): void;
   showOnboarding(): void;
+  createBotAction(input: CreateBotInput): Promise<Bot>;
   patchBotAction(id: string, patch: BotPatch): Promise<Bot>;
   deleteBotAction(id: string): Promise<void>;
   duplicateBotAction(id: string): Promise<Bot>;
@@ -129,9 +131,20 @@ export const useFleetStore = create<FleetState>((set, get) => ({
       const [engines, config] = await Promise.all([listEngines(), getConfig()]);
       const dismissed = !!localStorage.getItem("localfleet.onboardingDismissed");
       const someAvailable = engines.some((e) => e.state === "available");
-      set({ engines, config, setupError: null, onboardingVisible: !someAvailable || !dismissed });
+      const wanted = !someAvailable || !dismissed;
+      // Settings and onboarding are mutually exclusive surfaces: a background
+      // refresh must never stack onboarding on top of open Settings.
+      set((state) => ({
+        engines,
+        config,
+        setupError: null,
+        onboardingVisible: wanted && !state.settingsOpen,
+      }));
     } catch (e: unknown) {
-      set({ setupError: e instanceof Error ? e.message : String(e), onboardingVisible: true });
+      set((state) => ({
+        setupError: e instanceof Error ? e.message : String(e),
+        onboardingVisible: !state.settingsOpen,
+      }));
     }
   },
   openSettings: (section) => set({ settingsOpen: true, settingsSection: section ?? null, onboardingVisible: false }),
@@ -143,6 +156,11 @@ export const useFleetStore = create<FleetState>((set, get) => ({
     }
   },
   showOnboarding: () => set({ onboardingVisible: true, settingsOpen: false, settingsSection: null }),
+  createBotAction: async (input) => {
+    const bot = await apiCreateBot(input);
+    set((state) => ({ bots: [...state.bots, bot] }));
+    return bot;
+  },
   patchBotAction: async (id, patch) => {
     const updated = await apiPatchBot(id, patch);
     set((state) => ({ bots: state.bots.map((b) => (b.id === id ? updated : b)) }));

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Menu, PanelRight } from "lucide-react";
 import { listBots, startComputer, setControl } from "./api.ts";
 import { useFleetStore } from "./store.ts";
@@ -9,6 +9,26 @@ import { RightRail } from "./components/RightRail.tsx";
 import { BotAvatar, deriveBotVisualState } from "./components/BotAvatar.tsx";
 import { Settings } from "./components/Settings.tsx";
 import { OnboardingSplash } from "./components/OnboardingSplash.tsx";
+
+export const NARROW_QUERY = "(max-width: 768px)";
+
+/** Tracks the drawer breakpoint so an open drawer cannot strand on resize. */
+export function useIsNarrow(): boolean {
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && window.matchMedia?.(NARROW_QUERY).matches === true,
+  );
+
+  useEffect(() => {
+    const query = window.matchMedia?.(NARROW_QUERY);
+    if (!query) return;
+    const onChange = () => setNarrow(query.matches);
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
+  return narrow;
+}
 
 export function App() {
   const bots = useFleetStore((s) => s.bots);
@@ -31,6 +51,9 @@ export function App() {
   const restoredActiveBot = useRef(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const railToggleRef = useRef<HTMLButtonElement>(null);
+  const isNarrow = useIsNarrow();
 
   useEffect(() => {
     const close = connectSSE();
@@ -56,6 +79,37 @@ export function App() {
     void loadThread(activeBot);
   }, [activeBot, bots, loadThread, selectBot]);
 
+  // Widening past the drawer breakpoint returns both panes to the grid.
+  useEffect(() => {
+    if (isNarrow) return;
+    setSidebarOpen(false);
+    setRailOpen(false);
+  }, [isNarrow]);
+
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+    sidebarToggleRef.current?.focus();
+  }, []);
+
+  const closeRail = useCallback(() => {
+    setRailOpen(false);
+    railToggleRef.current?.focus();
+  }, []);
+
+  const drawerOpen = sidebarOpen || railOpen;
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      if (sidebarOpen) closeSidebar();
+      if (railOpen) closeRail();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen, sidebarOpen, railOpen, closeSidebar, closeRail]);
+
   function handleOpenOnboarding() {
     closeSettings();
     showOnboarding();
@@ -70,6 +124,7 @@ export function App() {
 
   const appClasses = [
     "app",
+    activeBot ? "" : "app--no-rail",
     sidebarOpen ? "app--sidebar-open" : "",
     railOpen ? "app--rail-open" : "",
   ].filter(Boolean).join(" ");
@@ -80,14 +135,19 @@ export function App() {
         activeBot={activeBot}
         onSelect={(id) => { selectBot(id); setSidebarOpen(false); }}
         onOpenSettings={() => openSettings()}
+        onCloseDrawer={isNarrow ? closeSidebar : undefined}
+        drawerOpen={sidebarOpen}
       />
 
       <main className="chat">
         <header className="chat-header">
           <button
+            ref={sidebarToggleRef}
             className="drawer-toggle"
             onClick={() => setSidebarOpen(!sidebarOpen)}
             aria-label="Toggle sidebar"
+            aria-expanded={sidebarOpen}
+            aria-controls="sidebar"
           >
             <Menu size={20} aria-hidden="true" />
           </button>
@@ -97,9 +157,12 @@ export function App() {
           <span className="chat-header__title">{activeName ?? "LocalFleet"}</span>
           {activeBot && (
             <button
+              ref={railToggleRef}
               className="drawer-toggle rail-toggle"
               onClick={() => setRailOpen(!railOpen)}
               aria-label="Toggle panel"
+              aria-expanded={railOpen}
+              aria-controls="right-rail"
             >
               <PanelRight size={20} aria-hidden="true" />
             </button>
@@ -114,7 +177,12 @@ export function App() {
       </main>
 
       {activeBot && (
-        <RightRail botId={activeBot} computerApi={{ startComputer, setControl }} />
+        <RightRail
+          botId={activeBot}
+          computerApi={{ startComputer, setControl }}
+          onCloseDrawer={isNarrow ? closeRail : undefined}
+          drawerOpen={railOpen}
+        />
       )}
 
       {settingsOpen && (
@@ -134,10 +202,12 @@ export function App() {
         />
       )}
 
-      {(sidebarOpen || railOpen) && (
-        <div
+      {drawerOpen && (
+        <button
+          type="button"
           className="drawer-backdrop"
-          onClick={() => { setSidebarOpen(false); setRailOpen(false); }}
+          aria-label="Close drawer"
+          onClick={() => { if (sidebarOpen) closeSidebar(); if (railOpen) closeRail(); }}
         />
       )}
     </div>

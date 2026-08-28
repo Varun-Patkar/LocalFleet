@@ -30,6 +30,15 @@
 
   /* header height — matches Electron Windows title overlay */
   --header-h: 60px;
+
+  /* layering scale — one ordering for every overlay surface */
+  --z-header: 10;
+  --z-menu: 200;
+  --z-drawer-backdrop: 290;
+  --z-drawer: 300;
+  --z-dialog: 360;
+  --z-modal: 400;
+  --z-onboarding: 410;
 }
 
 * {
@@ -57,6 +66,23 @@ body {
   height: 100vh;
 }
 
+/* No bot selected: the rail is not rendered, so it must not reserve a track. */
+.app--no-rail {
+  grid-template-columns: 260px 1fr;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ── Sidebar ──────────────────────────────────────────────── */
 .sidebar {
   background: var(--sidebar-bg);
@@ -66,10 +92,18 @@ body {
   overflow-y: auto;
 }
 
+.sidebar-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 12px;
+}
+
 .new-bot {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1;
   margin: 12px;
   padding: 10px 12px;
   border: 1px solid var(--border);
@@ -86,11 +120,40 @@ body {
   background: #1b2026;
 }
 
+/* Drawer-only dismissal control; the grid layout has no drawer to close. */
+.drawer-close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.drawer-close:hover {
+  color: var(--text);
+}
+
+.contact-group {
+  padding: 0 8px;
+}
+
+.contact-group__title {
+  margin: 8px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
 .contacts {
   list-style: none;
   margin: 0;
-  padding: 0 8px;
-  flex: 1;
+  padding: 0;
 }
 
 .contact {
@@ -123,6 +186,12 @@ body {
   white-space: nowrap;
 }
 
+.contact-time {
+  font-size: 11px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
 .contact-preview {
   color: var(--text-dim);
   font-size: 12px;
@@ -145,7 +214,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 8px 12px 12px;
+  margin: auto 12px 12px;
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -179,7 +248,7 @@ body {
   position: sticky;
   top: 0;
   background: var(--bg);
-  z-index: 10;
+  z-index: var(--z-header);
   /* compatible with Electron Windows title overlay */
   -webkit-app-region: drag;
 }
@@ -212,6 +281,18 @@ body {
 
 .drawer-toggle:hover {
   color: var(--text);
+}
+
+/* Always an overlay, never a layout participant — a drawer left open across
+   a breakpoint change must not push the grid around. */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  padding: 0;
+  border: none;
+  background: rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  z-index: var(--z-drawer-backdrop);
 }
 
 .empty {
@@ -264,6 +345,21 @@ body {
   color: #fff;
   border-bottom-right-radius: 4px;
   animation: motion-message var(--duration-normal) var(--ease-decelerate) both;
+}
+
+.bubble-text {
+  white-space: pre-wrap;
+}
+
+/* Present only while a response is still streaming. */
+.streaming-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: streaming-caret-blink 1s steps(2, start) infinite;
 }
 
 .chip-row {
@@ -584,7 +680,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 4px;
-  z-index: 200;
+  z-index: var(--z-menu);
   animation: motion-pop var(--duration-fast) var(--ease-decelerate) both;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
@@ -641,7 +737,7 @@ body {
   background: var(--bg-elevated);
   color: var(--text);
   animation: motion-panel var(--duration-panel) var(--ease-decelerate) both;
-  z-index: 300;
+  z-index: var(--z-dialog);
 }
 
 .bot-editor::backdrop {
@@ -715,6 +811,49 @@ body {
 }
 
 /* ── Settings Modal ───────────────────────────────────────── */
+.new-bot-dialog {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: var(--z-dialog);
+  animation: motion-panel var(--duration-panel) var(--ease-decelerate) both;
+}
+
+.new-bot-dialog__content {
+  width: min(420px, 90vw);
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+}
+
+.new-bot-dialog h3 {
+  margin: 0 0 16px;
+}
+
+.new-bot-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.new-bot-dialog input,
+.new-bot-dialog select {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+}
+
 .settings-modal {
   position: fixed;
   inset: 0;
@@ -722,7 +861,7 @@ body {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.5);
-  z-index: 400;
+  z-index: var(--z-modal);
   animation: motion-panel var(--duration-panel) var(--ease-decelerate) both;
 }
 
@@ -893,7 +1032,7 @@ body {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.6);
-  z-index: 400;
+  z-index: var(--z-onboarding);
   animation: motion-panel var(--duration-panel) var(--ease-decelerate) both;
 }
 
@@ -1108,7 +1247,7 @@ body {
   animation: avatar-switch var(--duration-panel) var(--ease-decelerate);
 }
 
-[data-state="unread"] .bot-avatar::after {
+.bot-avatar[data-state="unread"]::after {
   content: "";
   position: absolute;
   top: 0;
@@ -1196,6 +1335,15 @@ body {
   }
 }
 
+@keyframes streaming-caret-blink {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
 /* ── Reduced motion ───────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -1204,10 +1352,6 @@ body {
     scroll-behavior: auto !important;
   }
 
-  .motion-panel,
-  .motion-pop,
-  .motion-message,
-  .thinking-shimmer,
   .bot-avatar__motion,
   .bubble,
   .permission-card,
@@ -1215,7 +1359,9 @@ body {
   .bot-context-menu,
   .settings-modal,
   .onboarding-splash,
+  .new-bot-dialog,
   .bot-editor,
+  .streaming-caret,
   [data-state="thinking"] .bot-avatar__motion,
   [data-state="working"] .bot-avatar__motion,
   [data-state="error"] .bot-avatar__motion,
@@ -1224,6 +1370,11 @@ body {
     animation: none !important;
     transition-duration: 0.01ms !important;
   }
+
+  /* Status must stay legible: the caret holds still instead of blinking. */
+  .streaming-caret {
+    opacity: 1 !important;
+  }
 }
 
 /* ── Responsive: compact desktop ──────────────────────────── */
@@ -1231,15 +1382,21 @@ body {
   .app {
     grid-template-columns: 220px 1fr 260px;
   }
+
+  .app--no-rail {
+    grid-template-columns: 220px 1fr;
+  }
 }
 
 /* ── Responsive: tablet / narrow ──────────────────────────── */
 @media (max-width: 768px) {
-  .app {
+  .app,
+  .app--no-rail {
     grid-template-columns: 1fr;
   }
 
-  .drawer-toggle {
+  .drawer-toggle,
+  .drawer-close {
     display: flex;
   }
 
@@ -1250,7 +1407,7 @@ body {
     bottom: 0;
     width: 280px;
     transform: translateX(-100%);
-    z-index: 500;
+    z-index: var(--z-drawer);
     transition: transform var(--duration-panel) var(--ease-standard);
   }
 
@@ -1265,18 +1422,11 @@ body {
     bottom: 0;
     width: 300px;
     transform: translateX(100%);
-    z-index: 500;
+    z-index: var(--z-drawer);
     transition: transform var(--duration-panel) var(--ease-standard);
   }
 
   .app--rail-open .right-rail {
     transform: translateX(0);
-  }
-
-  .drawer-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    z-index: 499;
   }
 }

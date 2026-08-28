@@ -6,6 +6,13 @@ export interface ComposerProps {
   botId: string | null;
 }
 
+/** Auto-grow height for the composer textarea, capped at the CSS max-height. */
+export const COMPOSER_MAX_HEIGHT = 160;
+
+export function computeComposerHeight(scrollHeight: number): number {
+  return Math.min(scrollHeight, COMPOSER_MAX_HEIGHT);
+}
+
 export function Composer({ botId }: ComposerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -15,7 +22,7 @@ export function Composer({ botId }: ComposerProps) {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.height = `${computeComposerHeight(el.scrollHeight)}px`;
   }, []);
 
   async function onSend() {

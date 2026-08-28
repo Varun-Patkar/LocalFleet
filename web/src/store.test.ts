@@ -207,6 +207,55 @@ test("loadSetup success after a prior failure clears setupError", async () => {
   expect(state.onboardingVisible).toBe(false);
 });
 
+// ── setup surface exclusivity ─────────────────────────────────────────────
+test("a failing loadSetup while Settings is open does not open onboarding", async () => {
+  useFleetStore.setState({ settingsOpen: true, settingsSection: "lmstudio" });
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("connection refused")) as typeof fetch);
+
+  await useFleetStore.getState().loadSetup();
+
+  const state = useFleetStore.getState();
+  expect(state.setupError).toBe("connection refused");
+  expect(state.onboardingVisible).toBe(false);
+  expect(state.settingsOpen).toBe(true);
+});
+
+test("a successful loadSetup while Settings is open does not open onboarding", async () => {
+  useFleetStore.setState({ settingsOpen: true });
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { engine: "lmstudio", displayName: "LM Studio", access: "custom", state: "unavailable", models: { default: "", options: [] } },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ lmstudio: { url: "" }, openaiCompat: { url: "", apiKeyConfigured: false }, defaults: {} }),
+      }) as typeof fetch,
+  );
+
+  await useFleetStore.getState().loadSetup();
+
+  expect(useFleetStore.getState().onboardingVisible).toBe(false);
+  expect(useFleetStore.getState().settingsOpen).toBe(true);
+});
+
+// ── createBotAction ───────────────────────────────────────────────────────
+test("createBotAction appends the created bot to the list", async () => {
+  const created = bot("b9", { name: "Fresh" });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => created }) as typeof fetch);
+  useFleetStore.setState({ bots: [bot("b1")] });
+
+  const result = await useFleetStore.getState().createBotAction({ name: "Fresh", engine: "lmstudio" });
+
+  expect(result).toEqual(created);
+  expect(useFleetStore.getState().bots.map((b) => b.id)).toEqual(["b1", "b9"]);
+});
+
 // ── sortBots ──────────────────────────────────────────────────────────────
 test("sortBots filters hidden bots and sorts pinned-first within stable creation order", () => {
   const bots = [

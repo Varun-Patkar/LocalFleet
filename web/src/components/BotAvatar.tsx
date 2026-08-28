@@ -3,19 +3,29 @@ import type { RuntimeEvent } from "@localfleet/shared";
 
 export type BotVisualState = "idle" | "switching" | "thinking" | "working" | "success" | "error" | "unread";
 
+type TurnCompleted = Extract<RuntimeEvent, { type: "turn.completed" }>;
+
+function isTurnCompleted(event: RuntimeEvent): event is TurnCompleted {
+  return event.type === "turn.completed";
+}
+
+// State reflects the latest turn only: a failure from an earlier turn must not
+// pin the avatar to "error" once a new turn starts.
 export function deriveBotVisualState(
   events: RuntimeEvent[],
   isActive: boolean,
   isUnread: boolean,
 ): BotVisualState {
-  if (events.some((e) => e.type === "runtime.error")) return "error";
+  const lastTurnIdx = findLastIndex(events, (e) => e.type === "turn.started");
+  const current = lastTurnIdx >= 0 ? events.slice(lastTurnIdx) : events;
+
+  if (current.some((e) => e.type === "runtime.error")) return "error";
   if (!isActive && isUnread) return "unread";
 
-  const lastTurnIdx = findLastIndex(events, (e) => e.type === "turn.started");
   if (lastTurnIdx >= 0) {
-    const afterTurn = events.slice(lastTurnIdx);
-    if (afterTurn.some((e) => e.type === "turn.completed" && (e as any).ok)) return "success";
-    if (afterTurn.some((e) => e.type === "item.started")) return "working";
+    const completed = current.find(isTurnCompleted);
+    if (completed) return completed.ok ? "success" : "error";
+    if (current.some((e) => e.type === "item.started")) return "working";
     return "thinking";
   }
 

@@ -1,47 +1,44 @@
 // Generates a 32x32 PNG favicon from raw pixel data — no external dependencies.
+// Geometry mirrors web/public/favicon.svg; every mark stays inside the canvas.
 import { writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 
+const OUT = new URL("../web/public/favicon.png", import.meta.url);
+
 const w = 32, h = 32;
+// Face is pushed down so the antenna tip clears the top edge.
+const faceCx = 16, faceCy = 18.5, faceR = 12.5;
+const tipCx = 16, tipCy = 2.5, tipR = 1.8;
+const ink = [0x2b, 0x8c, 0xff];
+const fill = [0x1e, 0x24, 0x30];
+
 // Build raw pixel rows: filter-byte + RGBA per pixel
 const raw = Buffer.alloc(h * (1 + w * 4));
 for (let y = 0; y < h; y++) {
   raw[y * (1 + w * 4)] = 0; // filter: none
   for (let x = 0; x < w; x++) {
     const off = y * (1 + w * 4) + 1 + x * 4;
-    const dx = x - 15.5, dy = y - 15.5;
-    const d = Math.sqrt(dx * dx + dy * dy);
+    const put = ([r, g, b]) => {
+      raw[off] = r; raw[off + 1] = g; raw[off + 2] = b; raw[off + 3] = 255;
+    };
+    const px = x + 0.5, py = y + 0.5;
+    const d = Math.hypot(px - faceCx, py - faceCy);
     // Face circle
-    if (d < 14) {
-      raw[off] = 0x1e; raw[off + 1] = 0x24; raw[off + 2] = 0x30; raw[off + 3] = 255;
-    }
+    if (d < faceR) put(fill);
     // Outline ring
-    if (d >= 13.2 && d <= 14.5) {
-      raw[off] = 0x2b; raw[off + 1] = 0x8c; raw[off + 2] = 0xff; raw[off + 3] = 255;
-    }
-    // Left eye
-    if (Math.sqrt((x - 11) ** 2 + (y - 14) ** 2) < 2.2) {
-      raw[off] = 0x2b; raw[off + 1] = 0x8c; raw[off + 2] = 0xff; raw[off + 3] = 255;
-    }
-    // Right eye
-    if (Math.sqrt((x - 21) ** 2 + (y - 14) ** 2) < 2.2) {
-      raw[off] = 0x2b; raw[off + 1] = 0x8c; raw[off + 2] = 0xff; raw[off + 3] = 255;
-    }
+    if (d >= faceR - 0.9 && d <= faceR + 0.5) put(ink);
+    // Eyes
+    if (Math.hypot(px - 11.5, py - 16.5) < 2) put(ink);
+    if (Math.hypot(px - 20.5, py - 16.5) < 2) put(ink);
     // Mouth arc
-    if (x >= 11 && x <= 21 && y >= 19 && y <= 22) {
-      const my = 20 + 2 * Math.sin(((x - 11) / 10) * Math.PI);
-      if (Math.abs(y - my) < 0.9) {
-        raw[off] = 0x2b; raw[off + 1] = 0x8c; raw[off + 2] = 0xff; raw[off + 3] = 255;
-      }
+    if (px >= 11.5 && px <= 20.5 && py >= 21 && py <= 25) {
+      const my = 22 + 2 * Math.sin(((px - 11.5) / 9) * Math.PI);
+      if (Math.abs(py - my) < 0.9) put(ink);
     }
-    // Antenna line
-    if (x >= 15 && x <= 16 && y >= 0 && y <= 4) {
-      raw[off] = 0x2b; raw[off + 1] = 0x8c; raw[off + 2] = 0xff; raw[off + 3] = 255;
-    }
+    // Antenna stem
+    if (px >= 15.2 && px <= 16.8 && py >= tipCy && py <= 6.5) put(ink);
     // Antenna tip
-    if (Math.sqrt((x - 16) ** 2 + y ** 2) < 1.5) {
-      raw[off] = 0x2b; raw[off + 1] = 0x8c; raw[off + 2] = 0xff; raw[off + 3] = 255;
-    }
+    if (Math.hypot(px - tipCx, py - tipCy) < tipR) put(ink);
   }
 }
 
@@ -74,8 +71,8 @@ ihdr[9] = 6; // RGBA
 const compressed = deflateSync(raw);
 
 writeFileSync(
-  "web/public/favicon.png",
+  OUT,
   Buffer.concat([sig, pngChunk("IHDR", ihdr), pngChunk("IDAT", compressed), pngChunk("IEND", Buffer.alloc(0))]),
 );
 
-console.log("✓ favicon.png generated (32×32 RGBA)");
+console.log(`✓ favicon.png generated (32×32 RGBA) → ${OUT.pathname}`);

@@ -16,10 +16,12 @@ type Row =
   | { kind: "request"; id: string; req: PermissionRequest };
 
 // Fold the canonical event stream into ordered rows, accumulating
-// assistant_text deltas into the current assistant bubble.
-function toRows(events: RuntimeEvent[]): Row[] {
+// assistant_text deltas into the current assistant bubble. `streamingRowId`
+// names the one assistant row still receiving deltas, if any.
+export function toRows(events: RuntimeEvent[]): { rows: Row[]; streamingRowId: string | null } {
   const rows: Row[] = [];
   let current: { kind: "assistant"; id: string; text: string } | null = null;
+  let turnOpen = false;
   const resolved = new Set<string>();
 
   for (const e of events) {
@@ -30,6 +32,10 @@ function toRows(events: RuntimeEvent[]): Row[] {
     switch (e.type) {
       case "turn.started":
         current = null;
+        turnOpen = true;
+        break;
+      case "turn.completed":
+        turnOpen = false;
         break;
       case "item.started":
         if (e.itemType === "tool") {
@@ -78,11 +84,11 @@ function toRows(events: RuntimeEvent[]): Row[] {
         break;
     }
   }
-  return rows;
+  return { rows, streamingRowId: turnOpen && current ? current.id : null };
 }
 
 export function Thread({ botId, events }: ThreadProps) {
-  const rows = toRows(events);
+  const { rows, streamingRowId } = toRows(events);
   return (
     <div className="thread">
       {rows.map((row, i) =>
@@ -100,7 +106,14 @@ export function Thread({ botId, events }: ThreadProps) {
           />
         ) : (
           <div key={`${row.id}-${i}`} className={`bubble-row ${row.kind}`}>
-            <div className={`bubble ${row.kind}`}>{row.text}</div>
+            <div className={`bubble ${row.kind}`}>
+              <span className="bubble-text">{row.text}</span>
+              {row.kind === "assistant" && row.id === streamingRowId && (
+                <span className="streaming-caret" role="status" data-testid="streaming-caret">
+                  <span className="visually-hidden">Streaming response</span>
+                </span>
+              )}
+            </div>
           </div>
         ),
       )}

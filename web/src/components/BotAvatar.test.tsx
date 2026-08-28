@@ -55,6 +55,46 @@ test("session.started without turn maps to switching", () => {
   expect(deriveBotVisualState([ev({ type: "session.started", sessionId: "s1" })], true, false)).toBe("switching");
 });
 
+test("turn.completed with ok false maps to error", () => {
+  expect(
+    deriveBotVisualState(
+      [ev({ type: "turn.started" }), ev({ type: "turn.completed", ok: false, eventId: "e2" })],
+      true,
+      false,
+    ),
+  ).toBe("error");
+});
+
+// ── latest-turn boundary ────────────────────────────────────────────────
+
+test("an error from an earlier turn does not survive into a new turn", () => {
+  const events = [
+    ev({ type: "turn.started" }),
+    ev({ type: "runtime.error", message: "boom", eventId: "e2" }),
+    ev({ type: "turn.started", eventId: "e3" }),
+  ];
+  expect(deriveBotVisualState(events, true, false)).toBe("thinking");
+});
+
+test("an earlier error does not mask working in the current turn", () => {
+  const events = [
+    ev({ type: "runtime.error", message: "boom" }),
+    ev({ type: "turn.started", eventId: "e2" }),
+    ev({ type: "item.started", itemType: "tool", eventId: "e3" }),
+  ];
+  expect(deriveBotVisualState(events, true, false)).toBe("working");
+});
+
+test("an earlier error does not mask success in the current turn", () => {
+  const events = [
+    ev({ type: "turn.started" }),
+    ev({ type: "runtime.error", message: "boom", eventId: "e2" }),
+    ev({ type: "turn.started", eventId: "e3" }),
+    ev({ type: "turn.completed", ok: true, eventId: "e4" }),
+  ];
+  expect(deriveBotVisualState(events, true, false)).toBe("success");
+});
+
 // ── BotAvatar rendering ─────────────────────────────────────────────────
 
 test("renders with correct data-state attribute for each state", () => {
