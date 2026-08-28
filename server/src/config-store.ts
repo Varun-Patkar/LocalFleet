@@ -70,7 +70,8 @@ function loadConfigFromDisk(path: string): AppConfig {
   }
 
   if (!isRecord(parsed)) {
-    return cloneConfig(DEFAULT_CONFIG);
+    const kind = parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed;
+    throw new Error(`Failed to load config from ${path}: expected a JSON object, got ${kind}`);
   }
 
   const next = cloneConfig(DEFAULT_CONFIG);

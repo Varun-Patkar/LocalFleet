@@ -109,3 +109,13 @@ test("fails to open malformed config json and names the path", () => {
 
   rmSync(storeDir, { recursive: true, force: true });
 });
+
+test("fails to open non-object config json and names the path", () => {
+  const storeDir = mkdtempSync(join(tmpdir(), "lf-"));
+  const path = join(storeDir, "config.json");
+  writeFileSync(path, "null", "utf8");
+
+  expect(() => openConfigStore(storeDir)).toThrowError(new RegExp(escapeRegExp(path)));
+
+  rmSync(storeDir, { recursive: true, force: true });
+});
