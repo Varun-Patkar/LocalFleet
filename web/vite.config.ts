@@ -13,6 +13,8 @@ export default defineConfig({
     port: 5199,
     proxy: {
       "/bots": target,
+      "/config": target,
+      "/engines": target,
       "/threads": target,
       "/events": target,
       "/health": target,

@@ -1,19 +1,46 @@
-import { test, expect } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { RuntimeEvent } from "@localfleet/shared";
 import { buildApp } from "./app.ts";
+import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
 import { Registry } from "./harness/registry.ts";
 import { EventBus } from "./harness/bus.ts";
 import { fakeDriver } from "./drivers/fake.ts";
 import { ContainerManager } from "./container/manager.ts";
-import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()?.();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function freshApp() {
+  const dir = mkdtempSync(join(tmpdir(), "lf-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus);
+  registry.register(fakeDriver);
+  const store = openStore(dir);
+  const config = openConfigStore(dir);
+  const app = buildApp({ store, registry, bus, config });
+  cleanups.push(async () => {
+    await app.close();
+    store.close();
+  });
+  return { dir, bus, registry, store, config, app };
+}
 
 test("create bot then run a turn emits and persists the user message first", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "lf-"));
-  const bus = new EventBus();
-  const reg = new Registry(bus); reg.register(fakeDriver);
-  const store = openStore(dir);
-  const app = buildApp({ store, registry: reg, bus });
+  const { bus, store, app } = freshApp();
   const live: RuntimeEvent[] = [];
   bus.subscribe((event) => live.push(event));
   const bot = await app.inject({ method: "POST", url: "/bots", payload: { name: "B", engine: "fake" } });
@@ -26,18 +53,100 @@ test("create bot then run a turn emits and persists the user message first", asy
     text: "hi",
     threadId: id,
   });
+  expect(live.some((event) => event.type === "turn.completed" && event.threadId === id)).toBe(true);
   expect(store.readThread(id)[0]).toMatchObject({ itemType: "user_text", text: "hi" });
 });
 
 test("computer and control routes 404 for an unknown bot (M3)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "lf-"));
-  const bus = new EventBus();
-  const reg = new Registry(bus); reg.register(fakeDriver);
-  const store = openStore(dir);
+  const { dir, bus, registry, store, config } = freshApp();
   const containers = new ContainerManager(async () => ({ stdout: "" }), dir);
-  const app = buildApp({ store, registry: reg, bus, containers });
+  const app = buildApp({ store, registry, bus, containers, config });
   const c = await app.inject({ method: "POST", url: "/bots/nope/computer" });
   expect(c.statusCode).toBe(404);
   const ctl = await app.inject({ method: "POST", url: "/bots/nope/computer/control", payload: { driver: "user" } });
   expect(ctl.statusCode).toBe(404);
+});
+
+test("engines endpoints describe engines and refresh an engine model catalog", async () => {
+  const { registry, app } = freshApp();
+  const refreshModels = vi.spyOn(registry, "refreshModels");
+
+  const engines = await app.inject({ method: "GET", url: "/engines" });
+  expect(engines.statusCode).toBe(200);
+  expect(engines.json()).toEqual([
+    expect.objectContaining({
+      engine: "fake",
+      displayName: "Fake",
+      access: "custom",
+      state: "available",
+      authenticated: true,
+      models: { default: "fake-1", options: [{ id: "fake-1", label: "Fake" }] },
+    }),
+  ]);
+
+  const models = await app.inject({ method: "GET", url: "/engines/fake/models" });
+  expect(models.statusCode).toBe(200);
+  expect(models.json()).toEqual({ default: "fake-1", options: [{ id: "fake-1", label: "Fake" }] });
+  expect(refreshModels).toHaveBeenCalledWith("fake");
+});
+
+test("config endpoints redact secrets, persist updates, and reload only changed engines", async () => {
+  const { dir, registry, config, app } = freshApp();
+  const reloadEngines = vi.spyOn(registry, "reloadEngines").mockImplementation(async (engines) => {
+    expect([...engines]).toEqual(["openai-remote"]);
+    expect(readFileSync(join(dir, "config.json"), "utf8")).toContain("secret");
+  });
+
+  const initial = await app.inject({ method: "GET", url: "/config" });
+  expect(initial.statusCode).toBe(200);
+  expect(initial.json()).toEqual({
+    lmstudio: { url: "http://127.0.0.1:1234/v1" },
+    openaiCompat: { url: "", apiKeyConfigured: false },
+    defaults: {},
+  });
+
+  const response = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: {
+      engines: { openaiCompat: { url: "https://models.example/v1", apiKey: "secret" } },
+    },
+  });
+
+  expect(response.statusCode).toBe(200);
+  expect(response.body).not.toContain("secret");
+  expect(response.json()).toEqual({
+    lmstudio: { url: "http://127.0.0.1:1234/v1" },
+    openaiCompat: { url: "https://models.example/v1", apiKeyConfigured: true },
+    defaults: {},
+  });
+  expect(config.read().engines.openaiCompat).toEqual({ url: "https://models.example/v1", apiKey: "secret" });
+  expect(reloadEngines).toHaveBeenCalledOnce();
+});
+
+test("config update rejects malformed payloads and unknown default engines without mutating config", async () => {
+  const { config, registry, app } = freshApp();
+  config.update({
+    engines: { openaiCompat: { url: "https://models.example/v1", apiKey: "secret" } },
+    defaults: { "openai-remote": "model-a" },
+  });
+  const baseline = config.read();
+  const reloadEngines = vi.spyOn(registry, "reloadEngines");
+
+  const malformed = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: { defaults: { lmstudio: 123 } },
+  });
+  expect(malformed.statusCode).toBe(400);
+  expect(config.read()).toEqual(baseline);
+
+  const unknownEngine = await app.inject({
+    method: "PUT",
+    url: "/config",
+    payload: { defaults: { missing: "model-b" } },
+  });
+  expect(unknownEngine.statusCode).toBe(404);
+  expect(config.read()).toEqual(baseline);
+  expect(reloadEngines).not.toHaveBeenCalled();
 });

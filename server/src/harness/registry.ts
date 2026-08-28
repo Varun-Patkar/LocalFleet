@@ -22,6 +22,10 @@ export class Registry {
     this.drivers.set(driver.driverKind, driver);
   }
 
+  hasEngine(engine: string): boolean {
+    return this.drivers.has(engine);
+  }
+
   async ensureInstance(engine: string, instanceId: InstanceId): Promise<ProviderInstance> {
     const existing = this.instances.get(instanceId);
     if (existing) return existing;
@@ -96,7 +100,11 @@ export class Registry {
 
   async refreshModels(engine: string): Promise<ModelCatalog> {
     const driver = this.drivers.get(engine);
-    if (!driver) throw new ProviderError("missing_cli", `no driver registered for engine "${engine}"`);
+    if (!driver) {
+      const error = new Error(`unknown engine: ${engine}`) as Error & { statusCode: 404 };
+      error.statusCode = 404;
+      throw error;
+    }
     const config = driver.decodeConfig(this.configFor(engine));
     return this.loadCatalog(driver, config);
   }
