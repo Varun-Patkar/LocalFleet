@@ -3,7 +3,6 @@ import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
 import { EventBus } from "./harness/bus.ts";
 import { Registry } from "./harness/registry.ts";
-import { fakeDriver } from "./drivers/fake.ts";
 import { lmstudioDriver } from "./drivers/lmstudio.ts";
 import { ghcpDriver } from "./drivers/ghcp.ts";
 import { openaiRemoteDriver } from "./drivers/openai-remote.ts";
@@ -22,9 +21,7 @@ const registry = new Registry(bus, (engine) => {
 });
 const containers = new ContainerManager(dockerRunner, DATA_DIR);
 
-registry.register(fakeDriver);
-
-// --- Additional drivers registered in later tasks ---
+// --- Drivers registered in production ---
 registry.register(lmstudioDriver); // Task 8
 registry.register(openaiRemoteDriver);
 registry.register(ghcpDriver); // Task 12

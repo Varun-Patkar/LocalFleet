@@ -4,6 +4,13 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
+describe("production index", () => {
+  test("does not import or register fakeDriver", () => {
+    const index = readFileSync(`${repoRoot}server/src/index.ts`, "utf8");
+    expect(index).not.toMatch(/fakeDriver/);
+  });
+});
+
 describe("setup scripts", () => {
   test("setup.sh runs install, checks, build, image, and detached start", () => {
     const sh = readFileSync(`${repoRoot}scripts/setup.sh`, "utf8");

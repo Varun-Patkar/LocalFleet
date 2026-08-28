@@ -13,7 +13,6 @@ export interface NewBotDialogProps {
 const FALLBACK_ENGINES = [
   { engine: "lmstudio", displayName: "LM Studio" },
   { engine: "ghcp", displayName: "GitHub Copilot" },
-  { engine: "fake", displayName: "Fake" },
 ];
 
 export function NewBotDialog({ onClose, onCreated, actions }: NewBotDialogProps) {

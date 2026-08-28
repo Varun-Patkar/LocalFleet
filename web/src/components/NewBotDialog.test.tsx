@@ -99,3 +99,10 @@ test("falls back to built-in engines when discovery has not returned", () => {
   expect(screen.getByLabelText("Engine")).toHaveValue("lmstudio");
   expect(screen.queryByLabelText("Model")).not.toBeInTheDocument();
 });
+
+test("fallback choices never include fake when engine discovery is empty", () => {
+  useFleetStore.setState({ engines: [] });
+  render(<NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />);
+
+  expect(screen.queryByRole("option", { name: /fake/i })).not.toBeInTheDocument();
+});
