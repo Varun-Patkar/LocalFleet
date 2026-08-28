@@ -5,6 +5,7 @@ import { useFleetStore } from "../store.ts";
 export interface SidebarProps {
   activeBot: string | null;
   onSelect(botId: string): void;
+  onOpenSettings?: () => void;
 }
 
 const ENGINES = ["lmstudio", "ghcp", "fake"] as const;
@@ -15,7 +16,7 @@ function preview(bot: Bot, streaming: Record<string, string>): string {
   return bot.model ?? bot.engine;
 }
 
-export function Sidebar({ activeBot, onSelect }: SidebarProps) {
+export function Sidebar({ activeBot, onSelect, onOpenSettings }: SidebarProps) {
   const bots = useFleetStore((s) => s.bots);
   const streaming = useFleetStore((s) => s.streaming);
   const setBots = useFleetStore((s) => s.setBots);
@@ -50,6 +51,15 @@ export function Sidebar({ activeBot, onSelect }: SidebarProps) {
           </li>
         ))}
       </ul>
+      {onOpenSettings && (
+        <button
+          className="settings-gear"
+          aria-label="Open settings"
+          onClick={onOpenSettings}
+        >
+          ⚙
+        </button>
+      )}
     </aside>
   );
 }

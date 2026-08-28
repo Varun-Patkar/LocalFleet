@@ -1,4 +1,5 @@
-import type { RuntimeEvent } from "@localfleet/shared";
+import type { RuntimeEvent, EngineDescription, ModelCatalog } from "@localfleet/shared";
+export type { EngineDescription, ModelCatalog };
 
 export interface Bot {
   id: string;
@@ -137,4 +138,34 @@ export async function deleteRoutine(id: string): Promise<{ ok: boolean }> {
   return json<{ ok: boolean }>(
     await fetch(`/routines/${encodeURIComponent(id)}`, { method: "DELETE" }),
   );
+}
+
+export interface PublicConfig {
+  lmstudio: { url: string };
+  openaiCompat: { url: string; apiKeyConfigured: boolean };
+  defaults: Record<string, string>;
+}
+
+export interface ConfigPatch {
+  engines?: {
+    lmstudio?: { url?: string };
+    openaiCompat?: { url?: string; apiKey?: string };
+  };
+  defaults?: Record<string, string>;
+}
+
+export async function listEngines(): Promise<EngineDescription[]> {
+  return request<EngineDescription[]>("/engines");
+}
+
+export async function getConfig(): Promise<PublicConfig> {
+  return request<PublicConfig>("/config");
+}
+
+export async function putConfig(patch: ConfigPatch): Promise<PublicConfig> {
+  return request<PublicConfig>("/config", "PUT", patch);
+}
+
+export async function refreshModels(engine: string): Promise<ModelCatalog> {
+  return request<ModelCatalog>(`/engines/${encodeURIComponent(engine)}/models`);
 }

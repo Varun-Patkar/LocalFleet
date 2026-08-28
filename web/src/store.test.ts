@@ -1,5 +1,6 @@
 import { afterEach, test, expect, vi } from "vitest";
 import { mergeEvents, reduce, useFleetStore } from "./store.ts";
+import type { EngineDescription } from "@localfleet/shared";
 
 function event(eventId: string, createdAt: string) {
   return {
@@ -14,7 +15,17 @@ function event(eventId: string, createdAt: string) {
 }
 
 afterEach(() => {
-  useFleetStore.setState({ bots: [], threads: {}, streaming: {}, activeBot: null });
+  useFleetStore.setState({
+    bots: [],
+    threads: {},
+    streaming: {},
+    activeBot: null,
+    engines: [],
+    config: null,
+    settingsOpen: false,
+    settingsSection: null,
+    onboardingVisible: false,
+  });
   localStorage.clear();
   vi.restoreAllMocks();
 });
@@ -42,4 +53,102 @@ test("selectBot persists the active bot id in localStorage", async () => {
   await useFleetStore.getState().selectBot("bot-2");
 
   expect(localStorage.getItem("localfleet.activeBot")).toBe("bot-2");
+});
+
+test("selectBot(null) removes activeBot from localStorage", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({ ok: true, json: async () => [] }) as typeof fetch,
+  );
+  localStorage.setItem("localfleet.activeBot", "old-bot");
+
+  await useFleetStore.getState().selectBot(null);
+
+  expect(localStorage.getItem("localfleet.activeBot")).toBeNull();
+  expect(useFleetStore.getState().activeBot).toBeNull();
+});
+
+test("loadSetup shows onboarding when no provider available even if dismissed key is set", async () => {
+  localStorage.setItem("localfleet.onboardingDismissed", "true");
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { engine: "lmstudio", displayName: "LM Studio", access: "custom", state: "unavailable", models: { default: "", options: [] } },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ lmstudio: { url: "" }, openaiCompat: { url: "", apiKeyConfigured: false }, defaults: {} }),
+      }) as typeof fetch,
+  );
+
+  await useFleetStore.getState().loadSetup();
+
+  expect(useFleetStore.getState().onboardingVisible).toBe(true);
+});
+
+test("loadSetup hides onboarding when provider available and dismissed key is set", async () => {
+  localStorage.setItem("localfleet.onboardingDismissed", "true");
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { engine: "ghcp", displayName: "GitHub Copilot", access: "subscription", state: "available", models: { default: "", options: [] } },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ lmstudio: { url: "" }, openaiCompat: { url: "", apiKeyConfigured: false }, defaults: {} }),
+      }) as typeof fetch,
+  );
+
+  await useFleetStore.getState().loadSetup();
+
+  expect(useFleetStore.getState().onboardingVisible).toBe(false);
+});
+
+test("dismissOnboarding stores dismissed key and hides splash when provider available", () => {
+  const engine: EngineDescription = {
+    engine: "ghcp",
+    displayName: "GitHub Copilot",
+    access: "subscription",
+    state: "available",
+    models: { default: "", options: [] },
+  };
+  useFleetStore.setState({ engines: [engine], onboardingVisible: true });
+
+  useFleetStore.getState().dismissOnboarding();
+
+  expect(localStorage.getItem("localfleet.onboardingDismissed")).toBe("true");
+  expect(useFleetStore.getState().onboardingVisible).toBe(false);
+});
+
+test("dismissOnboarding is no-op when no provider available", () => {
+  const engine: EngineDescription = {
+    engine: "lmstudio",
+    displayName: "LM Studio",
+    access: "custom",
+    state: "unavailable",
+    models: { default: "", options: [] },
+  };
+  useFleetStore.setState({ engines: [engine], onboardingVisible: true });
+
+  useFleetStore.getState().dismissOnboarding();
+
+  expect(localStorage.getItem("localfleet.onboardingDismissed")).toBeNull();
+  expect(useFleetStore.getState().onboardingVisible).toBe(true);
+});
+
+test("openSettings sets settingsOpen and section", () => {
+  useFleetStore.getState().openSettings("lmstudio");
+  const state = useFleetStore.getState();
+  expect(state.settingsOpen).toBe(true);
+  expect(state.settingsSection).toBe("lmstudio");
 });
