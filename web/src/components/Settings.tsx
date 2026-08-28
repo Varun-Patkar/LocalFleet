@@ -1,19 +1,14 @@
 import { useState, useEffect, useRef } from "react";
-import type { EngineDescription, ModelCatalog } from "@localfleet/shared";
+import type { EngineDescription } from "@localfleet/shared";
 import {
-  listEngines as apiListEngines,
-  getConfig as apiGetConfig,
   putConfig as apiPutConfig,
-  refreshModels as apiRefreshModels,
   type PublicConfig,
   type ConfigPatch,
 } from "../api.ts";
+import { useFleetStore } from "../store.ts";
 
 interface SettingsApi {
-  listEngines: () => Promise<EngineDescription[]>;
-  getConfig: () => Promise<PublicConfig>;
   putConfig: (patch: ConfigPatch) => Promise<PublicConfig>;
-  refreshModels: (engine: string) => Promise<ModelCatalog>;
 }
 
 export interface SettingsProps {
@@ -23,53 +18,35 @@ export interface SettingsProps {
   api?: Partial<SettingsApi>;
 }
 
-export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsProps) {
-  const stableApi = useRef<SettingsApi>({
-    listEngines: api?.listEngines ?? apiListEngines,
-    getConfig: api?.getConfig ?? apiGetConfig,
-    putConfig: api?.putConfig ?? apiPutConfig,
-    refreshModels: api?.refreshModels ?? apiRefreshModels,
-  });
+/** Exported for testing. Resolves the current OS via userAgentData with navigator.platform fallback. */
+export function resolvePlatform(): "win32" | "darwin" | "linux" {
+  const uad = (navigator as { userAgentData?: { platform?: string } }).userAgentData;
+  const raw = (uad?.platform ?? navigator.platform ?? "").toLowerCase();
+  if (raw.includes("win")) return "win32";
+  if (raw.includes("mac")) return "darwin";
+  return "linux";
+}
 
-  const [loading, setLoading] = useState(true);
+export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsProps) {
+  const doputConfig = api?.putConfig ?? apiPutConfig;
+
+  const storeEngines = useFleetStore((s) => s.engines);
+  const storeConfig = useFleetStore((s) => s.config);
+  const dataLoaded = storeConfig !== null;
+
   const [error, setError] = useState<string | null>(null);
-  const [engines, setEngines] = useState<EngineDescription[]>([]);
-  const [config, setConfig] = useState<PublicConfig | null>(null);
-  const [lmstudioUrl, setLmstudioUrl] = useState("");
-  const [openaiUrl, setOpenaiUrl] = useState("");
-  const [apiKey, setApiKey] = useState(""); // write-only: never pre-populated
-  const [defaults, setDefaults] = useState<Record<string, string>>({});
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [lmstudioUrl, setLmstudioUrl] = useState(() => storeConfig?.lmstudio.url ?? "");
+  const [openaiUrl, setOpenaiUrl] = useState(() => storeConfig?.openaiCompat.url ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [defaults, setDefaults] = useState<Record<string, string>>(() => ({ ...(storeConfig?.defaults ?? {}) }));
+  const [copyResult, setCopyResult] = useState<{ key: string; ok: boolean } | null>(null);
 
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
-    let cancelled = false;
-    void Promise.all([stableApi.current.listEngines(), stableApi.current.getConfig()])
-      .then(([loadedEngines, loadedConfig]) => {
-        if (cancelled) return;
-        setEngines(loadedEngines);
-        setConfig(loadedConfig);
-        setLmstudioUrl(loadedConfig.lmstudio.url);
-        setOpenaiUrl(loadedConfig.openaiCompat.url);
-        setDefaults({ ...loadedConfig.defaults });
-        setLoading(false);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!loading && section && sectionRefs.current[section]) {
-      sectionRefs.current[section]?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }, [section, loading]);
+    if (!dataLoaded || !section) return;
+    sectionRefs.current[section]?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [section, dataLoaded]);
 
   async function handleSave() {
     setError(null);
@@ -81,12 +58,13 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
       defaults,
     };
     try {
-      const updated = await stableApi.current.putConfig(patch);
-      setConfig(updated);
+      const updated = await doputConfig(patch);
+      useFleetStore.setState({ config: updated });
       setLmstudioUrl(updated.lmstudio.url);
       setOpenaiUrl(updated.openaiCompat.url);
-      setApiKey(""); // clear write-only field after save
+      setApiKey("");
       setDefaults({ ...updated.defaults });
+      void useFleetStore.getState().loadSetup();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -95,15 +73,16 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
   async function copyToClipboard(key: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+      setCopyResult({ key, ok: true });
+      setTimeout(() => setCopyResult((prev) => (prev?.key === key ? null : prev)), 2000);
     } catch {
-      // clipboard unavailable; ignore
+      setCopyResult({ key, ok: false });
+      setTimeout(() => setCopyResult((prev) => (prev?.key === key ? null : prev)), 3000);
     }
   }
 
-  const ghcpEngine = engines.find((e) => e.engine === "ghcp");
-  const lmstudioEngine = engines.find((e) => e.engine === "lmstudio");
+  const ghcpEngine = storeEngines.find((e) => e.engine === "ghcp");
+  const lmstudioEngine = storeEngines.find((e) => e.engine === "lmstudio");
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="settings-modal">
@@ -111,18 +90,18 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
         <div className="settings-header">
           <h2 id="settings-title">Settings</h2>
           <button type="button" aria-label="Close settings" onClick={onClose}>
-            ×
+            x
           </button>
         </div>
 
-        {loading && <div className="settings-loading">Loading…</div>}
+        {!dataLoaded && <div className="settings-loading">Loading...</div>}
         {error && (
           <div role="alert" className="settings-error">
             {error}
           </div>
         )}
 
-        {!loading && config && (
+        {dataLoaded && storeConfig && (
           <>
             <section ref={(el) => { sectionRefs.current["lmstudio"] = el; }}>
               <h3>LM Studio</h3>
@@ -177,14 +156,14 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
                   type="password"
                   value={apiKey}
                   placeholder={
-                    config.openaiCompat.apiKeyConfigured
+                    storeConfig.openaiCompat.apiKeyConfigured
                       ? "configured — enter to change"
                       : "Enter API key"
                   }
                   onChange={(e) => setApiKey(e.target.value)}
                   autoComplete="new-password"
                 />
-                {config.openaiCompat.apiKeyConfigured && (
+                {storeConfig.openaiCompat.apiKeyConfigured && (
                   <span className="badge configured">configured</span>
                 )}
               </div>
@@ -202,21 +181,19 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
                     <button
                       type="button"
                       onClick={() => {
-                        const platform = /Win/i.test(navigator.platform)
-                          ? "win32"
-                          : /Mac/i.test(navigator.platform)
-                            ? "darwin"
-                            : "linux";
+                        const platform = resolvePlatform();
                         const cmd =
-                          ghcpEngine.install?.command?.[
-                            platform as "win32" | "darwin" | "linux"
-                          ] ??
+                          ghcpEngine.install?.command?.[platform] ??
                           Object.values(ghcpEngine.install?.command ?? {})[0] ??
                           "";
                         void copyToClipboard("install", cmd);
                       }}
                     >
-                      {copiedKey === "install" ? "Copied!" : "Copy install command"}
+                      {copyResult?.key === "install"
+                        ? copyResult.ok
+                          ? "Copied!"
+                          : "Copy failed"
+                        : "Copy install command"}
                     </button>
                   </div>
                 )}
@@ -228,7 +205,11 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
                         void copyToClipboard("signin", ghcpEngine.install!.signInCommand!)
                       }
                     >
-                      {copiedKey === "signin" ? "Copied!" : "Copy sign-in command"}
+                      {copyResult?.key === "signin"
+                        ? copyResult.ok
+                          ? "Copied!"
+                          : "Copy failed"
+                        : "Copy sign-in command"}
                     </button>
                   </div>
                 )}

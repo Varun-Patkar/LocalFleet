@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { RuntimeEvent, EngineDescription } from "@localfleet/shared";
-import type { Bot, PublicConfig, ConfigPatch } from "./api.ts";
-import { getThread, listEngines, getConfig, putConfig } from "./api.ts";
+import type { Bot, PublicConfig } from "./api.ts";
+import { getThread, listEngines, getConfig } from "./api.ts";
 
 const ACTIVE_BOT_KEY = "localfleet.activeBot";
 
@@ -58,16 +58,17 @@ export interface FleetState {
   settingsOpen: boolean;
   settingsSection: string | null;
   onboardingVisible: boolean;
+  setupError: string | null;
   setBots(bots: Bot[]): void;
   applyEvent(e: RuntimeEvent): void;
   selectBot(botId: string | null): Promise<void>;
   loadThread(botId: string): Promise<void>;
   connectSSE(): () => void;
   loadSetup(): Promise<void>;
-  saveConfig(patch: ConfigPatch): Promise<PublicConfig>;
   openSettings(section?: string): void;
   closeSettings(): void;
   dismissOnboarding(): void;
+  showOnboarding(): void;
 }
 
 export const useFleetStore = create<FleetState>((set, get) => ({
@@ -80,6 +81,7 @@ export const useFleetStore = create<FleetState>((set, get) => ({
   settingsOpen: false,
   settingsSection: null,
   onboardingVisible: false,
+  setupError: null,
   setBots: (bots) => set({ bots }),
   applyEvent: (e) =>
     set((state) => {
@@ -111,15 +113,14 @@ export const useFleetStore = create<FleetState>((set, get) => ({
     return () => source.close();
   },
   loadSetup: async () => {
-    const [engines, config] = await Promise.all([listEngines(), getConfig()]);
-    const dismissed = !!localStorage.getItem("localfleet.onboardingDismissed");
-    const someAvailable = engines.some((e) => e.state === "available");
-    set({ engines, config, onboardingVisible: !someAvailable || !dismissed });
-  },
-  saveConfig: async (patch) => {
-    const config = await putConfig(patch);
-    set({ config });
-    return config;
+    try {
+      const [engines, config] = await Promise.all([listEngines(), getConfig()]);
+      const dismissed = !!localStorage.getItem("localfleet.onboardingDismissed");
+      const someAvailable = engines.some((e) => e.state === "available");
+      set({ engines, config, setupError: null, onboardingVisible: !someAvailable || !dismissed });
+    } catch (e: unknown) {
+      set({ setupError: e instanceof Error ? e.message : String(e), onboardingVisible: true });
+    }
   },
   openSettings: (section) => set({ settingsOpen: true, settingsSection: section ?? null }),
   closeSettings: () => set({ settingsOpen: false, settingsSection: null }),
@@ -129,4 +130,5 @@ export const useFleetStore = create<FleetState>((set, get) => ({
       set({ onboardingVisible: false });
     }
   },
+  showOnboarding: () => set({ onboardingVisible: true }),
 }));

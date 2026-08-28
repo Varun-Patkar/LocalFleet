@@ -1,7 +1,8 @@
-import { test, expect, vi, afterEach } from "vitest";
+import { test, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
-import { Settings } from "./Settings.tsx";
-import type { EngineDescription, ModelCatalog } from "@localfleet/shared";
+import { Settings, resolvePlatform } from "./Settings.tsx";
+import { useFleetStore } from "../store.ts";
+import type { EngineDescription } from "@localfleet/shared";
 import type { PublicConfig, ConfigPatch } from "../api.ts";
 
 const lmstudioEngine: EngineDescription = {
@@ -55,22 +56,35 @@ const sampleConfig: PublicConfig = {
 
 function makeApi(
   overrides: Partial<{
-    listEngines: () => Promise<EngineDescription[]>;
-    getConfig: () => Promise<PublicConfig>;
     putConfig: (patch: ConfigPatch) => Promise<PublicConfig>;
-    refreshModels: (engine: string) => Promise<ModelCatalog>;
   }> = {},
 ) {
   return {
-    listEngines: vi.fn().mockResolvedValue([lmstudioEngine, openaiCompatEngine, ghcpEngine]),
-    getConfig: vi.fn().mockResolvedValue(sampleConfig),
     putConfig: vi.fn().mockResolvedValue(sampleConfig),
-    refreshModels: vi.fn().mockResolvedValue(lmstudioEngine.models),
     ...overrides,
   };
 }
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(async () => {
+  await act(async () => {
+    useFleetStore.setState({
+      engines: [lmstudioEngine, openaiCompatEngine, ghcpEngine],
+      config: sampleConfig,
+    });
+  });
+});
+
+afterEach(() => {
+  useFleetStore.setState({
+    engines: [],
+    config: null,
+    settingsOpen: false,
+    settingsSection: null,
+    onboardingVisible: false,
+    setupError: null,
+  });
+  vi.restoreAllMocks();
+});
 
 test("renders LM Studio URL input pre-populated from config", async () => {
   render(<Settings onClose={vi.fn()} api={makeApi()} />);
@@ -106,6 +120,13 @@ test("API key input starts empty regardless of apiKeyConfigured state", async ()
 
 test("save sends API key in patch and clears input after success", async () => {
   const api = makeApi();
+  // Stub fetch for the background loadSetup call after save.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => [lmstudioEngine, openaiCompatEngine, ghcpEngine] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sampleConfig }) as typeof fetch,
+  );
   render(<Settings onClose={vi.fn()} api={api} />);
   await waitFor(() => screen.getByLabelText(/api key/i));
 
@@ -149,4 +170,37 @@ test("onOpenOnboarding callback is wired to provider setup button", async () => 
   await waitFor(() => screen.getByRole("button", { name: /provider setup/i }));
   fireEvent.click(screen.getByRole("button", { name: /provider setup/i }));
   expect(onOpenOnboarding).toHaveBeenCalled();
+});
+
+test("clipboard failure shows Copy failed inline on the button", async () => {
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { writeText: vi.fn().mockRejectedValue(new Error("not allowed")) },
+  });
+  render(<Settings onClose={vi.fn()} api={makeApi()} />);
+  await waitFor(() => screen.getByRole("button", { name: /copy install command/i }));
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /copy install command/i }));
+  });
+
+  expect(screen.getByRole("button", { name: /copy failed/i })).toBeInTheDocument();
+});
+
+test("resolvePlatform returns win32 for Windows userAgentData", () => {
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    userAgentData: { platform: "Windows" },
+    platform: "MacIntel", // should be ignored when userAgentData is present
+  });
+  expect(resolvePlatform()).toBe("win32");
+});
+
+test("resolvePlatform falls back to navigator.platform when userAgentData absent", () => {
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    userAgentData: undefined,
+    platform: "MacIntel",
+  });
+  expect(resolvePlatform()).toBe("darwin");
 });

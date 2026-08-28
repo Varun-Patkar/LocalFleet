@@ -17,6 +17,7 @@ export function App() {
   const settingsSection = useFleetStore((s) => s.settingsSection);
   const onboardingVisible = useFleetStore((s) => s.onboardingVisible);
   const engines = useFleetStore((s) => s.engines);
+  const setupError = useFleetStore((s) => s.setupError);
   const setBots = useFleetStore((s) => s.setBots);
   const selectBot = useFleetStore((s) => s.selectBot);
   const loadThread = useFleetStore((s) => s.loadThread);
@@ -25,6 +26,7 @@ export function App() {
   const openSettings = useFleetStore((s) => s.openSettings);
   const closeSettings = useFleetStore((s) => s.closeSettings);
   const dismissOnboarding = useFleetStore((s) => s.dismissOnboarding);
+  const showOnboarding = useFleetStore((s) => s.showOnboarding);
   const restoredActiveBot = useRef(false);
 
   useEffect(() => {
@@ -53,7 +55,7 @@ export function App() {
 
   function handleOpenOnboarding() {
     closeSettings();
-    useFleetStore.setState({ onboardingVisible: true });
+    showOnboarding();
   }
 
   const activeName = bots.find((b) => b.id === activeBot)?.name;
@@ -84,8 +86,10 @@ export function App() {
       {onboardingVisible && (
         <OnboardingSplash
           engines={engines}
+          setupError={setupError}
           onConfigure={(engine) => openSettings(engine)}
           onDismiss={dismissOnboarding}
+          onRetry={() => void loadSetup()}
         />
       )}
     </div>

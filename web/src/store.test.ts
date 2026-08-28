@@ -25,6 +25,7 @@ afterEach(() => {
     settingsOpen: false,
     settingsSection: null,
     onboardingVisible: false,
+    setupError: null,
   });
   localStorage.clear();
   vi.restoreAllMocks();
@@ -151,4 +152,43 @@ test("openSettings sets settingsOpen and section", () => {
   const state = useFleetStore.getState();
   expect(state.settingsOpen).toBe(true);
   expect(state.settingsSection).toBe("lmstudio");
+});
+
+test("loadSetup fetch rejection sets setupError and shows onboarding", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockRejectedValue(new Error("connection refused")) as typeof fetch,
+  );
+
+  await useFleetStore.getState().loadSetup();
+
+  const state = useFleetStore.getState();
+  expect(state.setupError).toBe("connection refused");
+  expect(state.onboardingVisible).toBe(true);
+});
+
+test("loadSetup success after a prior failure clears setupError", async () => {
+  useFleetStore.setState({ setupError: "previous error", onboardingVisible: true });
+  localStorage.setItem("localfleet.onboardingDismissed", "true");
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { engine: "ghcp", displayName: "GitHub Copilot", access: "subscription", state: "available", models: { default: "", options: [] } },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ lmstudio: { url: "" }, openaiCompat: { url: "", apiKeyConfigured: false }, defaults: {} }),
+      }) as typeof fetch,
+  );
+
+  await useFleetStore.getState().loadSetup();
+
+  const state = useFleetStore.getState();
+  expect(state.setupError).toBeNull();
+  expect(state.onboardingVisible).toBe(false);
 });

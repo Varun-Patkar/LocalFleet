@@ -165,7 +165,3 @@ export async function getConfig(): Promise<PublicConfig> {
 export async function putConfig(patch: ConfigPatch): Promise<PublicConfig> {
   return request<PublicConfig>("/config", "PUT", patch);
 }
-
-export async function refreshModels(engine: string): Promise<ModelCatalog> {
-  return request<ModelCatalog>(`/engines/${encodeURIComponent(engine)}/models`);
-}

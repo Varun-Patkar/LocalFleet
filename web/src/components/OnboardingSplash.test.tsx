@@ -82,3 +82,31 @@ test("renders the splash as an accessible dialog", () => {
   );
   expect(screen.getByRole("dialog")).toBeInTheDocument();
 });
+
+test("renders setupError message when provided", () => {
+  render(
+    <OnboardingSplash
+      engines={[]}
+      setupError="connection refused"
+      onConfigure={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("alert")).toBeInTheDocument();
+  expect(screen.getByText(/connection refused/i)).toBeInTheDocument();
+});
+
+test("retry button calls onRetry when setupError is present", () => {
+  const onRetry = vi.fn();
+  render(
+    <OnboardingSplash
+      engines={[]}
+      setupError="network error"
+      onConfigure={vi.fn()}
+      onDismiss={vi.fn()}
+      onRetry={onRetry}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+  expect(onRetry).toHaveBeenCalled();
+});

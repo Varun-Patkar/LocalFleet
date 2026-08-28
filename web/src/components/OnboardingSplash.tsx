@@ -2,11 +2,13 @@ import type { EngineDescription } from "@localfleet/shared";
 
 export interface OnboardingSplashProps {
   engines: EngineDescription[];
+  setupError?: string | null;
   onConfigure: (engine: string) => void;
   onDismiss: () => void;
+  onRetry?: () => void;
 }
 
-export function OnboardingSplash({ engines, onConfigure, onDismiss }: OnboardingSplashProps) {
+export function OnboardingSplash({ engines, setupError, onConfigure, onDismiss, onRetry }: OnboardingSplashProps) {
   const someAvailable = engines.some((e) => e.state === "available");
 
   return (
@@ -14,6 +16,17 @@ export function OnboardingSplash({ engines, onConfigure, onDismiss }: Onboarding
       <div className="onboarding-content">
         <h2 id="onboarding-title">Provider Setup</h2>
         <p>Configure at least one provider to start using LocalFleet.</p>
+
+        {setupError && (
+          <div role="alert" className="setup-error">
+            <span>Setup failed: {setupError}</span>
+            {onRetry && (
+              <button type="button" onClick={onRetry}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
 
         <ul className="provider-list">
           {engines.map((engine) => (
