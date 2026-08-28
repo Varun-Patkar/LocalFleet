@@ -35,6 +35,10 @@ async function waitForCompletion(inst: Awaited<ReturnType<typeof ghcpDriver.crea
   });
 }
 
+test("driver metadata signInCommand is 'copilot login'", () => {
+  expect(ghcpDriver.install?.signInCommand).toBe("copilot login");
+});
+
 test("probe returns available after a bounded ACP initialize", async () => {
   await expect(ghcpDriver.probe?.({ command: fakeCopilotCommand() }, {})).resolves.toEqual({
     state: "available",

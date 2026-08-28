@@ -23,7 +23,7 @@ const availableEngine: EngineDescription = {
       darwin: "brew install gh",
       linux: "apt install gh",
     },
-    signInCommand: "gh auth login",
+    signInCommand: "copilot login",
     docsUrl: "https://cli.github.com",
   },
   models: { default: "gpt-4o", options: [] },
@@ -151,6 +151,27 @@ test("LM Studio row shows docs and configure but no copy-install (no command)", 
   const link = screen.getByRole("link", { name: /lm studio docs/i });
   expect(link).toHaveAttribute("href", "https://lmstudio.ai");
   expect(screen.getByRole("button", { name: /configure lm studio/i })).toBeInTheDocument();
+});
+
+test("sign-in copy button sends exact 'copilot login' to clipboard", async () => {
+  const written: string[] = [];
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { writeText: vi.fn((text: string) => { written.push(text); return Promise.resolve(); }) },
+  });
+  render(
+    <OnboardingSplash
+      engines={[availableEngine]}
+      onConfigure={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /copy github copilot sign-in command/i }));
+  });
+
+  expect(written).toEqual(["copilot login"]);
 });
 
 test("onboarding clipboard failure sets failure class inline", async () => {

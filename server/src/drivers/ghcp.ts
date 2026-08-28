@@ -244,7 +244,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       win32: "npm install -g @github/copilot",
     },
     docsUrl: "https://github.com/github/copilot-cli",
-    signInCommand: "copilot",
+    signInCommand: "copilot login",
     needsNode: true,
   },
   decodeConfig,

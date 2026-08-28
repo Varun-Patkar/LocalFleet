@@ -121,3 +121,25 @@ test("reduced motion names no dead selectors", () => {
 test("reduced motion keeps the streaming caret visible", () => {
   expect(reducedMotion).toMatch(/\.streaming-caret\s*\{[^}]*opacity:\s*1\s*!important/);
 });
+
+// ── Scrollbar contract ────────────────────────────────────────────────────────
+
+test("scrollbar tokens are defined in :root", () => {
+  const root = block(css, ":root {");
+  expect(root).toContain("--scrollbar-thumb:");
+  expect(root).toContain("--scrollbar-track:");
+  expect(root).toContain("--scrollbar-thumb-hover:");
+});
+
+test("Firefox thin scrollbar rules are declared globally on *", () => {
+  expect(css).toContain("scrollbar-width: thin");
+  expect(css).toContain("scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track)");
+});
+
+test("WebKit scrollbar rules cover track, thumb, thumb:hover and corner", () => {
+  expect(css).toContain("::-webkit-scrollbar {");
+  expect(css).toContain("::-webkit-scrollbar-track {");
+  expect(css).toContain("::-webkit-scrollbar-thumb {");
+  expect(css).toContain("::-webkit-scrollbar-thumb:hover {");
+  expect(css).toContain("::-webkit-scrollbar-corner {");
+});

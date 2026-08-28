@@ -33,7 +33,7 @@ const ghcpEngine: EngineDescription = {
       darwin: "brew install gh",
       linux: "apt install gh",
     },
-    signInCommand: "gh auth login",
+    signInCommand: "copilot login",
     docsUrl: "https://cli.github.com",
   },
   models: { default: "gpt-4o", options: [{ id: "gpt-4o", label: "GPT-4o" }] },
@@ -239,6 +239,22 @@ test("clipboard failure shows failure state on action-btn", async () => {
   const failBtn = screen.getByRole("button", { name: /copy install command failed/i });
   expect(failBtn).toBeInTheDocument();
   expect(failBtn).toHaveClass("action-btn--failure");
+});
+
+test("copy sign-in button sends exact 'copilot login' to clipboard", async () => {
+  const written: string[] = [];
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { writeText: vi.fn((text: string) => { written.push(text); return Promise.resolve(); }) },
+  });
+  render(<Settings onClose={vi.fn()} api={makeApi()} />);
+  await waitFor(() => screen.getByRole("button", { name: /copy sign-in command/i }));
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /copy sign-in command/i }));
+  });
+
+  expect(written).toEqual(["copilot login"]);
 });
 
 test("resolvePlatform returns win32 for Windows userAgentData", () => {
