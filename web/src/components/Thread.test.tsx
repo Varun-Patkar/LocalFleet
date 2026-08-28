@@ -16,3 +16,24 @@ test("renders streamed assistant text and a tool chip", () => {
   expect(screen.getByText("Hi there")).toBeTruthy();
   expect(screen.getByText(/Bash/)).toBeTruthy();
 });
+
+test("renders user text as its own bubble row", () => {
+  render(
+    <Thread
+      botId="b1"
+      events={[
+        {
+          eventId: "e-user",
+          provider: "fake",
+          threadId: "b1",
+          createdAt: "2026-08-28T00:00:00.000Z",
+          type: "item.completed",
+          itemType: "user_text",
+          text: "hi",
+        } as any,
+      ]}
+    />,
+  );
+
+  expect(screen.getByText("hi").closest(".bubble-row")).toHaveClass("user");
+});

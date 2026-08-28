@@ -3,6 +3,7 @@ import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RuntimeEvent } from "@localfleet/shared";
+import { newEventId } from "@localfleet/shared";
 import type { Store } from "./store.ts";
 import type { Registry } from "./harness/registry.ts";
 import type { EventBus } from "./harness/bus.ts";
@@ -20,11 +21,11 @@ export interface AppDeps {
 
 // Runs a single turn for a bot; shared by the HTTP route and the routine scheduler.
 export async function runTurn(
-  deps: Pick<AppDeps, "store" | "registry" | "containers">,
+  deps: Pick<AppDeps, "store" | "registry" | "bus" | "containers">,
   botId: string,
   text: string,
 ): Promise<{ turnId: string }> {
-  const { store, registry, containers } = deps;
+  const { store, registry, bus, containers } = deps;
   const bot = store.getBot(botId);
   if (!bot) throw new Error(`bot not found: ${botId}`);
   const instance = await registry.ensureInstance(bot.engine, botId);
@@ -32,6 +33,17 @@ export async function runTurn(
   // for this bot AND the human hasn't taken the wheel.
   const info = containers?.get(botId);
   const withComputer = info && getControl(botId) === "bot";
+  const userEvent: RuntimeEvent = {
+    eventId: newEventId(),
+    provider: bot.engine,
+    providerInstanceId: botId,
+    threadId: botId,
+    createdAt: new Date().toISOString(),
+    type: "item.completed",
+    itemType: "user_text",
+    text,
+  };
+  bus.emit(userEvent);
   const result = await instance.adapter.sendTurn({
     threadId: botId,
     text,
@@ -88,7 +100,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     async (req, reply) => {
       const botId = req.params.botId;
       if (!store.getBot(botId)) return reply.code(404).send({ error: "bot not found" });
-      return runTurn({ store, registry, containers }, botId, req.body.text);
+      return runTurn({ store, registry, bus, containers }, botId, req.body.text);
     },
   );
 

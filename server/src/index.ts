@@ -23,7 +23,7 @@ registry.register(ghcpDriver); // Task 12
 const app = buildApp({ store, registry, bus, containers });
 
 const scheduler = new Scheduler(store, (botId, text) => {
-  void runTurn({ store, registry, containers }, botId, text);
+  void runTurn({ store, registry, bus, containers }, botId, text);
 });
 scheduler.start();
 

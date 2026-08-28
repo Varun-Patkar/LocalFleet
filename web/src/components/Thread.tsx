@@ -10,6 +10,7 @@ export interface ThreadProps {
 // A rendered transcript row: an assistant bubble, a tool activity chip, or an
 // open permission/question request awaiting a decision.
 type Row =
+  | { kind: "user"; id: string; text: string }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "tool"; id: string; title: string }
   | { kind: "request"; id: string; req: PermissionRequest };
@@ -62,6 +63,11 @@ function toRows(events: RuntimeEvent[]): Row[] {
         }
         break;
       case "item.completed":
+        if (e.itemType === "user_text") {
+          current = null;
+          rows.push({ kind: "user", id: e.itemId ?? e.eventId, text: e.text });
+          break;
+        }
         if (e.itemType === "assistant_text") {
           if (current) current.text = e.text;
           else rows.push({ kind: "assistant", id: e.itemId ?? e.eventId, text: e.text });
