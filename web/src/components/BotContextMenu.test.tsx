@@ -155,3 +155,74 @@ test("API failure shows inline error and does not close menu", async () => {
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Server error"));
   expect(onClose).not.toHaveBeenCalled();
 });
+
+// ── keyboard navigation ───────────────────────────────────────────────────
+test("first menu item receives focus on open", () => {
+  render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={vi.fn()} onEdit={vi.fn()} actions={makeActions()} />);
+  const items = screen.getAllByRole("menuitem");
+  expect(document.activeElement).toBe(items[0]);
+});
+
+test("ArrowDown moves focus to next item", () => {
+  render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={vi.fn()} onEdit={vi.fn()} actions={makeActions()} />);
+  const menu = screen.getByRole("menu");
+  const items = screen.getAllByRole("menuitem");
+  items[0].focus();
+  fireEvent.keyDown(menu, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(items[1]);
+});
+
+test("ArrowDown on last item wraps to first", () => {
+  render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={vi.fn()} onEdit={vi.fn()} actions={makeActions()} />);
+  const menu = screen.getByRole("menu");
+  const items = screen.getAllByRole("menuitem");
+  items[items.length - 1].focus();
+  fireEvent.keyDown(menu, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(items[0]);
+});
+
+test("ArrowUp moves focus to previous item", () => {
+  render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={vi.fn()} onEdit={vi.fn()} actions={makeActions()} />);
+  const menu = screen.getByRole("menu");
+  const items = screen.getAllByRole("menuitem");
+  items[1].focus();
+  fireEvent.keyDown(menu, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(items[0]);
+});
+
+test("ArrowUp on first item wraps to last", () => {
+  render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={vi.fn()} onEdit={vi.fn()} actions={makeActions()} />);
+  const menu = screen.getByRole("menu");
+  const items = screen.getAllByRole("menuitem");
+  items[0].focus();
+  fireEvent.keyDown(menu, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(items[items.length - 1]);
+});
+
+test("Home moves focus to first item", () => {
+  render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={vi.fn()} onEdit={vi.fn()} actions={makeActions()} />);
+  const menu = screen.getByRole("menu");
+  const items = screen.getAllByRole("menuitem");
+  items[3].focus();
+  fireEvent.keyDown(menu, { key: "Home" });
+  expect(document.activeElement).toBe(items[0]);
+});
+
+test("End moves focus to last item", () => {
+  render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={vi.fn()} onEdit={vi.fn()} actions={makeActions()} />);
+  const menu = screen.getByRole("menu");
+  const items = screen.getAllByRole("menuitem");
+  items[0].focus();
+  fireEvent.keyDown(menu, { key: "End" });
+  expect(document.activeElement).toBe(items[items.length - 1]);
+});
+
+test("Escape calls the latest onClose after re-render with new reference", () => {
+  const onClose1 = vi.fn();
+  const onClose2 = vi.fn();
+  const { rerender } = render(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={onClose1} onEdit={vi.fn()} actions={makeActions()} />);
+  rerender(<BotContextMenu bot={bot} position={{ x: 100, y: 100 }} onClose={onClose2} onEdit={vi.fn()} actions={makeActions()} />);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(onClose2).toHaveBeenCalled();
+  expect(onClose1).not.toHaveBeenCalled();
+});

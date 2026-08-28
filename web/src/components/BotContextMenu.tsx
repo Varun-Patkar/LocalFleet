@@ -51,7 +51,9 @@ export function BotContextMenu({ bot, position, onClose, onEdit, actions }: BotC
 
   const [error, setError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const firstItemRef = useRef<HTMLButtonElement>(null);
+  // Latest-ref: dismiss handlers always call the current onClose without re-attaching
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; });
 
   const pos = positionMenu(
     position.x,
@@ -62,17 +64,19 @@ export function BotContextMenu({ bot, position, onClose, onEdit, actions }: BotC
   );
 
   // Focus first item on open
-  useEffect(() => { firstItemRef.current?.focus(); }, []);
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')?.focus();
+  }, []);
 
-  // Dismiss handlers
+  // Dismiss handlers — stable effect, reads latest onClose via ref
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") { e.preventDefault(); onClose(); }
+      if (e.key === "Escape") { e.preventDefault(); onCloseRef.current(); }
     }
     function onPointerDown(e: PointerEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose();
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onCloseRef.current();
     }
-    function onWindowBlur() { onClose(); }
+    function onWindowBlur() { onCloseRef.current(); }
 
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("pointerdown", onPointerDown);
@@ -82,7 +86,28 @@ export function BotContextMenu({ bot, position, onClose, onEdit, actions }: BotC
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("blur", onWindowBlur);
     };
-  }, [onClose]);
+  }, []); // stable via onCloseRef
+
+  function handleMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') ?? []
+    );
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[idx < items.length - 1 ? idx + 1 : 0].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[idx > 0 ? idx - 1 : items.length - 1].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    }
+  }
 
   async function run(action: () => Promise<unknown>) {
     setError(null);
@@ -101,10 +126,11 @@ export function BotContextMenu({ bot, position, onClose, onEdit, actions }: BotC
       aria-label={`Actions for ${bot.name}`}
       className="bot-context-menu"
       style={{ position: "fixed", left: pos.left, top: pos.top, width: MENU_W }}
+      onKeyDown={handleMenuKeyDown}
     >
       {error && <div role="alert" className="menu-error">{error}</div>}
 
-      <button ref={firstItemRef} role="menuitem" className="menu-item" onClick={() => { onClose(); onEdit("edit"); }}>
+      <button role="menuitem" className="menu-item" onClick={() => { onClose(); onEdit("edit"); }}>
         <Pencil size={16} aria-hidden="true" />
         Edit
       </button>

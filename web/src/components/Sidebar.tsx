@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Bot } from "../api.ts";
 import { createBot } from "../api.ts";
 import { useFleetStore, sortBots } from "../store.ts";
@@ -27,10 +27,12 @@ export function Sidebar({ activeBot, onSelect, onOpenSettings }: SidebarProps) {
 
   const [menuState, setMenuState] = useState<BotMenuState | null>(null);
   const [editorState, setEditorState] = useState<{ botId: string; mode: "edit" | "rename" } | null>(null);
+  const menuTriggerRef = useRef<HTMLElement | null>(null);
 
   const visibleBots = sortBots(bots);
 
-  function openMenu(state: BotMenuState) {
+  function openMenu(state: BotMenuState, trigger: HTMLElement) {
+    menuTriggerRef.current = trigger;
     setMenuState(state);
     setEditorState(null);
   }
@@ -63,13 +65,13 @@ export function Sidebar({ activeBot, onSelect, onOpenSettings }: SidebarProps) {
             onClick={() => onSelect(bot.id)}
             onContextMenu={(e) => {
               e.preventDefault();
-              openMenu({ botId: bot.id, x: e.clientX, y: e.clientY });
+              openMenu({ botId: bot.id, x: e.clientX, y: e.clientY }, e.currentTarget);
             }}
             onKeyDown={(e) => {
               if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
               e.preventDefault();
               const rect = e.currentTarget.getBoundingClientRect();
-              openMenu({ botId: bot.id, x: rect.left + 24, y: rect.top + 24 });
+              openMenu({ botId: bot.id, x: rect.left + 24, y: rect.top + 24 }, e.currentTarget);
             }}
           >
             <div className="contact-top">
@@ -91,7 +93,10 @@ export function Sidebar({ activeBot, onSelect, onOpenSettings }: SidebarProps) {
         <BotContextMenu
           bot={menuBot}
           position={{ x: menuState.x, y: menuState.y }}
-          onClose={() => setMenuState(null)}
+          onClose={() => {
+            setMenuState(null);
+            menuTriggerRef.current?.focus();
+          }}
           onEdit={(mode) => {
             setMenuState(null);
             setEditorState({ botId: menuState.botId, mode });
