@@ -6,10 +6,29 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const FAKE_SCRIPT = `
+export interface FakeCopilotOptions {
+  initialize?: "ok" | "fail" | "timeout";
+  fallbackText?: string;
+  argvPath?: string;
+}
+
+function makeFakeScript(options: FakeCopilotOptions): string {
+  return `
 import { readFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 let buf = "";
 process.stdin.setEncoding("utf8");
+
+const initializeMode = ${JSON.stringify(options.initialize ?? "ok")};
+const fallbackText = ${JSON.stringify(options.fallbackText ?? "fallback ok")};
+const argvPath = ${JSON.stringify(options.argvPath ?? null)};
+
+function recordArgv() {
+  if (!argvPath) return;
+  appendFileSync(argvPath, JSON.stringify(process.argv.slice(2)) + "\\n", "utf8");
+}
+
+recordArgv();
 
 // Report the process-level --additional-mcp-config (#3889) this child was
 // spawned with, so tests can prove a respawn happened with new integrations.
@@ -17,7 +36,8 @@ function spawnedMcpServers() {
   const i = process.argv.indexOf("--additional-mcp-config");
   if (i === -1) return "";
   try {
-    const cfg = JSON.parse(readFileSync(process.argv[i + 1], "utf8"));
+    const path = String(process.argv[i + 1] || "").replace(/^@/, "");
+    const cfg = JSON.parse(readFileSync(path, "utf8"));
     return Object.keys(cfg.mcpServers || {}).join(",");
   } catch {
     return "";
@@ -26,6 +46,11 @@ function spawnedMcpServers() {
 
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\\n");
+}
+
+if (process.argv.includes("-p")) {
+  process.stdout.write(fallbackText + "\\n");
+  process.exit(0);
 }
 
 function update(sessionId, text) {
@@ -58,6 +83,11 @@ process.stdin.on("data", (chunk) => {
 
 function handle(msg) {
   if (msg.method === "initialize") {
+    if (initializeMode === "timeout") return;
+    if (initializeMode === "fail") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32001, message: "authentication required" } });
+      return;
+    }
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -83,11 +113,12 @@ function handle(msg) {
   }
 }
 `;
+}
 
 /** Write the fake CLI to a temp file and return its path for config.command. */
-export function fakeCopilotCommand(): string {
+export function fakeCopilotCommand(options: FakeCopilotOptions = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "fake-copilot-"));
   const scriptPath = join(dir, "copilot.mjs");
-  writeFileSync(scriptPath, FAKE_SCRIPT, "utf8");
+  writeFileSync(scriptPath, makeFakeScript(options), "utf8");
   return scriptPath;
 }

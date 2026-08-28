@@ -9,6 +9,7 @@
 // (not per-session), the child is spawned LAZILY on the first sendTurn so the
 // flag can be built from that turn's integrations. One process per instance;
 // sessions are cached per threadId via `session/new`.
+import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,9 +34,10 @@ const DRIVER_KIND = "ghcp";
 const DEFAULT_COMMAND = "copilot";
 /** Argv (after the binary) that puts the Copilot CLI into ACP stdio mode.
  * The fake ignores unknown args, so only the real CLI cares about this. */
-const ACP_ARGS = ["--stdio"];
+const ACP_ARGS = ["--acp"];
 const INIT_TIMEOUT = 20_000;
 const NEW_SESSION_TIMEOUT = 30_000;
+const FALLBACK_OUTPUT_LIMIT = 16_384;
 
 const DEFAULT_MODELS: ModelCatalog = {
   default: "gpt-5",
@@ -58,20 +60,103 @@ function decodeConfig(raw: unknown): GhcpConfig {
   };
 }
 
-function spawnInvocation(config: GhcpConfig, mcpConfigPath: string | null): { cmd: string; args: string[] } {
+function buildPromptText(turn: SendTurnInput): string {
+  return turn.system ? `${turn.system}\n\n${turn.text}` : turn.text;
+}
+
+function acpInvocation(
+  config: GhcpConfig,
+  turn: SendTurnInput,
+  mcpConfigPath: string | null,
+): { cmd: string; args: string[] } {
   const command = config.command ?? DEFAULT_COMMAND;
-  const extra = [
-    ...(mcpConfigPath ? ["--additional-mcp-config", mcpConfigPath] : []),
-    ...(config.extraMcpConfigPath ? ["--additional-mcp-config", config.extraMcpConfigPath] : []),
+  const args = [
+    ...ACP_ARGS,
+    ...(turn.model ? ["--model", turn.model] : []),
+    ...(mcpConfigPath ? ["--additional-mcp-config", `@${mcpConfigPath}`] : []),
+    ...(config.extraMcpConfigPath ? ["--additional-mcp-config", `@${config.extraMcpConfigPath}`] : []),
   ];
   if (/\.(mjs|cjs|js)$/.test(command)) {
-    return { cmd: process.execPath, args: [command, ...ACP_ARGS, ...extra] };
+    return { cmd: process.execPath, args: [command, ...args] };
   }
-  return { cmd: command, args: [...ACP_ARGS, ...extra] };
+  return { cmd: command, args };
+}
+
+function promptFallbackInvocation(config: GhcpConfig, prompt: string): { cmd: string; args: string[] } {
+  const command = config.command ?? DEFAULT_COMMAND;
+  const args = ["-p", prompt, "--allow-all-tools"];
+  if (/\.(mjs|cjs|js)$/.test(command)) {
+    return { cmd: process.execPath, args: [command, ...args] };
+  }
+  return { cmd: command, args };
+}
+
+function appendBounded(existing: string, chunk: string): string {
+  const next = existing + chunk;
+  return next.length > FALLBACK_OUTPUT_LIMIT ? next.slice(0, FALLBACK_OUTPUT_LIMIT) : next;
+}
+
+function classifySetupFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("enoent") ||
+    lower.includes("not found") ||
+    lower.includes("authentication") ||
+    lower.includes("not authenticated") ||
+    lower.includes("sign in") ||
+    lower.includes("login") ||
+    lower.includes("subscription") ||
+    lower.includes("billing")
+  );
+}
+
+async function runPromptFallback(
+  config: GhcpConfig,
+  environment: Record<string, string>,
+  turn: SendTurnInput,
+): Promise<string> {
+  const { cmd, args } = promptFallbackInvocation(config, buildPromptText(turn));
+  return await new Promise<string>((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: turn.cwd ?? homedir(),
+      env: { ...process.env, ...environment },
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout = appendBounded(stdout, chunk);
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr = appendBounded(stderr, chunk);
+    });
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0) {
+        resolve(stdout.trim());
+        return;
+      }
+      const detail = stderr.trim() || stdout.trim();
+      reject(new Error(detail ? `prompt fallback failed: ${detail}` : `prompt fallback exited with code ${code ?? "unknown"}`));
+    });
+  });
 }
 
 async function probeGhcp(config: GhcpConfig, environment: Record<string, string>): Promise<ProviderSnapshot> {
-  const { cmd, args } = spawnInvocation(config, null);
+  const { cmd, args } = acpInvocation(config, { threadId: "probe", text: "" }, null);
   const client = spawnAcp(cmd, args, {
     cwd: homedir(),
     env: { ...process.env, ...environment },
@@ -128,7 +213,7 @@ function writeAdditionalMcpConfig(turn: SendTurnInput): string | null {
 /** Stable serialization of a turn's integrations so the driver can tell when a
  * later turn needs a DIFFERENT process-level `--additional-mcp-config` (#3889)
  * than the live child was spawned with, and respawn accordingly. */
-function integrationsHash(turn: SendTurnInput): string {
+function processFingerprint(turn: SendTurnInput): string {
   const stable = (v: unknown): string => {
     if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
     if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
@@ -138,7 +223,7 @@ function integrationsHash(turn: SendTurnInput): string {
       .map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
       .join(",")}}`;
   };
-  return stable(turn.integrations ?? null);
+  return stable({ model: turn.model ?? null, integrations: turn.integrations ?? null });
 }
 
 export const ghcpDriver: ProviderDriver<GhcpConfig> = {
@@ -246,7 +331,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
     // later turn needs a DIFFERENT integration set than the live child was
     // spawned with, dispose the child and respawn before running the turn.
     const ensureClient = async (turn: SendTurnInput): Promise<AcpClient> => {
-      const hash = integrationsHash(turn);
+      const hash = processFingerprint(turn);
       if (clientReady) {
         if (hash === spawnedHash) return clientReady;
         // Integrations changed (e.g. computer became available) — the CLI flag
@@ -258,7 +343,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       }
       clientReady = (async () => {
         const mcpConfigPath = writeAdditionalMcpConfig(turn);
-        const { cmd, args } = spawnInvocation(config, mcpConfigPath);
+        const { cmd, args } = acpInvocation(config, turn, mcpConfigPath);
         const c = spawnAcp(cmd, args, {
           cwd: turn.cwd ?? homedir(),
           env: { ...process.env, ...input.environment },
@@ -285,7 +370,12 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       if (!sessionId) throw new Error("session/new returned no sessionId");
       threadSessions.set(turn.threadId, sessionId);
       sessionThreads.set(sessionId, turn.threadId);
-      emit({ ...base(turn.threadId, active.get(turn.threadId)!.turnId), type: "session.started", sessionId });
+      emit({
+        ...base(turn.threadId, active.get(turn.threadId)!.turnId),
+        type: "session.started",
+        sessionId,
+        model: turn.model ?? null,
+      });
       return sessionId;
     };
 
@@ -297,11 +387,13 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       emit({ ...base(threadId, turnId), type: "turn.started" });
 
       void (async () => {
+        let canFallback = true;
         try {
           const c = await ensureClient(turn);
           const sessionId = await ensureSession(c, turn);
           active.set(threadId, { turnId, sessionId });
-          const text = turn.system ? `${turn.system}\n\n${turn.text}` : turn.text;
+          canFallback = false;
+          const text = buildPromptText(turn);
           const result = await c.request("session/prompt", {
             sessionId,
             prompt: [{ type: "text", text }],
@@ -315,9 +407,36 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
             stopReason: reason === "end_turn" ? null : (reason ?? "failed"),
           });
         } catch (e) {
-          active.delete(threadId);
-          emit({ ...base(threadId, turnId), type: "runtime.error", message: (e as Error).message });
-          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "error" });
+          if (!canFallback) {
+            disposeClient();
+            active.delete(threadId);
+            emit({
+              ...base(threadId, turnId),
+              type: "runtime.error",
+              message: e instanceof Error ? e.message : String(e),
+              setup: classifySetupFailure(e),
+            });
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "error" });
+            return;
+          }
+          try {
+            const text = await runPromptFallback(config, input.environment, turn);
+            disposeClient();
+            active.delete(threadId);
+            emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: true });
+          } catch (fallbackError) {
+            disposeClient();
+            active.delete(threadId);
+            const message = fallbackError instanceof Error ? fallbackError.message : (e as Error).message;
+            emit({
+              ...base(threadId, turnId),
+              type: "runtime.error",
+              message,
+              setup: classifySetupFailure(e) || classifySetupFailure(fallbackError),
+            });
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "error" });
+          }
         }
       })();
 
@@ -334,7 +453,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
     const adapter: ProviderAdapter = {
       provider: DRIVER_KIND,
       capabilities: {
-        sessionModelSwitch: "in-session",
+        sessionModelSwitch: "unsupported",
         computerMcp: true,
         agentsMcp: true,
         queueing: true,

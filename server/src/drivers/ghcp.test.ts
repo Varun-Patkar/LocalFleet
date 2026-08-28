@@ -1,14 +1,38 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, expect } from "vitest";
 import { ghcpDriver } from "./ghcp.ts";
 import { fakeCopilotCommand } from "../testing/fake-copilot.ts";
+import type { RuntimeEvent } from "@localfleet/shared";
 
-async function waitForOutput(out: string[], expected: string): Promise<void> {
-  const deadline = Date.now() + 2_000;
-  while (Date.now() < deadline) {
-    if (out.join("").includes(expected)) return;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  expect(out.join("")).toContain(expected);
+function makeArgvPath(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ghcp-argv-"));
+  const filePath = join(dir, "argv.jsonl");
+  writeFileSync(filePath, "", "utf8");
+  return filePath;
+}
+
+function readInvocations(path: string): string[][] {
+  return readFileSync(path, "utf8")
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as string[]);
+}
+
+async function waitForCompletion(inst: Awaited<ReturnType<typeof ghcpDriver.create>>, threadId: string): Promise<RuntimeEvent[]> {
+  const events: RuntimeEvent[] = [];
+  return await new Promise<RuntimeEvent[]>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error(`timed out waiting for turn.completed for ${threadId}`)), 2_000);
+    const off = inst.adapter.onEvent((event) => {
+      events.push(event);
+      if (event.threadId === threadId && event.type === "turn.completed") {
+        clearTimeout(timeout);
+        off();
+        resolve(events);
+      }
+    });
+  });
 }
 
 test("probe returns available after a bounded ACP initialize", async () => {
@@ -27,33 +51,97 @@ test("ACP handshake then streamed assistant text", async () => {
   const out: string[] = [];
   inst.adapter.onEvent((e) => { if (e.type === "content.delta") out.push(e.delta); });
   await inst.adapter.sendTurn({ threadId: "g1", text: "hello" });
-  await waitForOutput(out, "pong");
+  await waitForCompletion(inst, "g1");
+  expect(out.join("")).toContain("pong");
   await inst.dispose();
 });
 
-test("respawns the child with new integrations on a later turn (M1)", async () => {
+test("spawns ACP with model and @-prefixed MCP config", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-argv", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ argvPath }) },
+  });
+
+  await inst.adapter.sendTurn({
+    threadId: "g-argv",
+    text: "hello",
+    model: "gpt-5.1",
+    integrations: { localComputer: { command: "docker", args: ["exec", "-i", "c", "cua-driver"], env: {} } },
+  });
+  await waitForCompletion(inst, "g-argv");
+
+  const invocations = readInvocations(argvPath);
+  expect(invocations[0]).toEqual(expect.arrayContaining(["--acp", "--model", "gpt-5.1"]));
+  expect(invocations[0]).toEqual(expect.arrayContaining(["--additional-mcp-config"]));
+  expect(invocations[0].find((value) => value.startsWith("@"))).toBeDefined();
+  await inst.dispose();
+});
+
+test("respawns the child when model changes because it is process-level", async () => {
+  const argvPath = makeArgvPath();
   const inst = await ghcpDriver.create({
     instanceId: "g2", displayName: "G", environment: {}, enabled: true,
-    config: { command: fakeCopilotCommand() },
+    config: { command: fakeCopilotCommand({ argvPath }) },
   });
   const out: string[] = [];
   inst.adapter.onEvent((e) => { if (e.type === "content.delta") out.push(e.delta); });
 
-  // Turn 1: no integrations — child spawned without --additional-mcp-config.
-  await inst.adapter.sendTurn({ threadId: "g2", text: "hello" });
-  await waitForOutput(out, "pong");
-  expect(out.join("")).not.toContain("mcp:computer");
+  await inst.adapter.sendTurn({ threadId: "g2", text: "hello", model: "gpt-5" });
+  await waitForCompletion(inst, "g2");
 
   out.length = 0;
-  // Turn 2: localComputer arrives — the driver must dispose the current child
-  // and respawn WITH the process-level --additional-mcp-config for #3889.
   await inst.adapter.sendTurn({
     threadId: "g2",
     text: "do it",
-    integrations: { localComputer: { command: "docker", args: ["exec", "-i", "c", "cua-driver"], env: {} } },
+    model: "gpt-5.1",
   });
-  await waitForOutput(out, "pong");
-  // Proves the respawned child was given the new integrations (computer MCP).
-  await waitForOutput(out, "mcp:computer");
+  await waitForCompletion(inst, "g2");
+
+  const invocations = readInvocations(argvPath);
+  expect(invocations).toHaveLength(2);
+  expect(invocations[0]).toEqual(expect.arrayContaining(["--model", "gpt-5"]));
+  expect(invocations[1]).toEqual(expect.arrayContaining(["--model", "gpt-5.1"]));
+  await inst.dispose();
+});
+
+test("falls back to prompt mode on initialize failure before prompt streaming", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-fallback", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ initialize: "fail", fallbackText: "fallback answer", argvPath }) },
+  });
+
+  await inst.adapter.sendTurn({ threadId: "g-fallback", text: "hello", system: "system prompt" });
+  const events = await waitForCompletion(inst, "g-fallback");
+
+  const invocations = readInvocations(argvPath);
+  expect(invocations).toHaveLength(2);
+  expect(invocations[1]).toEqual(expect.arrayContaining(["-p", "system prompt\n\nhello", "--allow-all-tools"]));
+
+  const assistantItems = events.filter(
+    (event): event is RuntimeEvent & { type: "item.completed"; itemType: "assistant_text"; text: string } =>
+      event.type === "item.completed" && event.itemType === "assistant_text",
+  );
+  expect(assistantItems).toHaveLength(1);
+  expect(assistantItems[0].text).toBe("fallback answer");
+  expect(events.some((event) => event.type === "turn.completed" && event.ok)).toBe(true);
+  expect(events.some((event) => event.type === "runtime.error")).toBe(false);
+  await inst.dispose();
+});
+
+test("marks missing CLI as a setup error", async () => {
+  const inst = await ghcpDriver.create({
+    instanceId: "g-missing", displayName: "G", environment: {}, enabled: true,
+    config: { command: "definitely-not-a-real-copilot-command" },
+  });
+
+  await inst.adapter.sendTurn({ threadId: "g-missing", text: "hello" });
+  const events = await waitForCompletion(inst, "g-missing");
+
+  const error = events.find((event): event is RuntimeEvent & { type: "runtime.error"; setup?: boolean } => event.type === "runtime.error");
+  expect(error).toBeDefined();
+  expect(error?.setup).toBe(true);
+  expect(events.some((event) => event.type === "turn.completed" && !event.ok)).toBe(true);
   await inst.dispose();
 });
