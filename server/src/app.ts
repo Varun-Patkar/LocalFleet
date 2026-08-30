@@ -1,7 +1,9 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { RuntimeEvent } from "@localfleet/shared";
 import { newEventId } from "@localfleet/shared";
 import {
@@ -17,12 +19,22 @@ import { computerIntegration } from "./container/computer-mcp.ts";
 import { composeBotIdentity } from "./bot-identity.ts";
 import { duplicateBotName, normalizeBotName } from "./bot-name.ts";
 
+export interface InternalToolsConfig {
+  token: string;
+  baseUrl: string;
+  command: string;
+  args: string[];
+}
+
+export const INTERNAL_TOOLS_PROXY_PATH = fileURLToPath(new URL("./internal-tools-mcp.mjs", import.meta.url));
+
 export interface AppDeps {
   store: Store;
   registry: Registry;
   bus: EventBus;
   config: ConfigStore;
   containers?: ContainerManager;
+  internalTools?: InternalToolsConfig;
   webDist?: string;
 }
 
@@ -34,6 +46,36 @@ function badRequest(message: string): Error & { statusCode: 400 } {
   const error = new Error(message) as Error & { statusCode: 400 };
   error.statusCode = 400;
   return error;
+}
+
+const MAX_ROUTINE_PROMPT_BYTES = 20_000;
+const MAX_ROUTINE_REASON_BYTES = 2_000;
+const MAX_INTERVAL_MINUTES = 525_600;
+
+function constantTimeTokenMatches(expected: string, authorization: string | undefined): boolean {
+  const supplied = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const expectedHash = createHash("sha256").update(expected).digest();
+  const suppliedHash = createHash("sha256").update(supplied).digest();
+  return timingSafeEqual(expectedHash, suppliedHash);
+}
+
+function boundedString(value: unknown, label: string, maxBytes: number, required: boolean): string | undefined {
+  if (value === undefined && !required) return undefined;
+  if (typeof value !== "string") throw badRequest(`${label} must be a string`);
+  const normalized = value.trim();
+  if (required && normalized.length === 0) throw badRequest(`${label} must not be empty`);
+  if (Buffer.byteLength(normalized, "utf8") > maxBytes) {
+    throw badRequest(`${label} must be at most ${maxBytes} UTF-8 bytes`);
+  }
+  return normalized || undefined;
+}
+
+function intervalMsFromMinutes(value: unknown, required: boolean): number | undefined {
+  if (value === undefined && !required) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1 || value > MAX_INTERVAL_MINUTES) {
+    throw badRequest(`intervalMinutes must be between 1 and ${MAX_INTERVAL_MINUTES}`);
+  }
+  return Math.round(value * 60_000);
 }
 
 type BotPatch = Partial<Pick<Store["getBot"] extends (...args: any[]) => infer Result ? NonNullable<Result> : never,
@@ -164,11 +206,11 @@ function changedEngineKinds(current: ReturnType<ConfigStore["read"]>, patch: Con
 
 // Runs a single turn for a bot; shared by the HTTP route and the routine scheduler.
 export async function runTurn(
-  deps: Pick<AppDeps, "store" | "registry" | "bus" | "containers">,
+  deps: Pick<AppDeps, "store" | "registry" | "bus" | "containers" | "internalTools">,
   botId: string,
   text: string,
 ): Promise<{ turnId: string }> {
-  const { store, registry, bus, containers } = deps;
+  const { store, registry, bus, containers, internalTools } = deps;
   const bot = store.getBot(botId);
   if (!bot) throw new Error(`bot not found: ${botId}`);
   const instance = await registry.ensureInstance(bot.engine, botId);
@@ -179,8 +221,23 @@ export async function runTurn(
   const withComputer = info
     && getControl(botId) === "bot"
     && instance.adapter.capabilities.localComputerMcp === true;
-  const integrations = withComputer
-    ? { localComputer: computerIntegration(info) }
+  const withAgentTools = internalTools !== undefined
+    && instance.adapter.capabilities.agentsMcp === true;
+  const integrations = withComputer || withAgentTools
+    ? {
+        ...(withComputer ? { localComputer: computerIntegration(info) } : {}),
+        ...(withAgentTools ? {
+          agents: {
+            command: internalTools.command,
+            args: internalTools.args,
+            env: {
+              LOCALFLEET_INTERNAL_BASE_URL: internalTools.baseUrl,
+              LOCALFLEET_INTERNAL_TOKEN: internalTools.token,
+              LOCALFLEET_BOT_ID: botId,
+            },
+          },
+        } : {}),
+      }
     : undefined;
   const userEvent: RuntimeEvent = {
     eventId: newEventId(),
@@ -199,7 +256,10 @@ export async function runTurn(
     system: composeBotIdentity({
       displayName: bot.name,
       memory: store.botMemory(botId),
-      capabilities: { localComputer: integrations?.localComputer !== undefined },
+      capabilities: {
+        localComputer: integrations?.localComputer !== undefined,
+        routines: integrations?.agents !== undefined,
+      },
     }),
     model: bot.model,
     ...(integrations ? { integrations } : {}),
@@ -208,7 +268,7 @@ export async function runTurn(
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const { store, registry, bus, config, containers } = deps;
+  const { store, registry, bus, config, containers, internalTools } = deps;
   const app = Fastify();
 
   // Persist every runtime event to its thread transcript exactly once.
@@ -221,6 +281,101 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   }
 
   app.get("/health", async () => ({ ok: true }));
+
+  if (internalTools) {
+    app.addHook("preHandler", async (req, reply) => {
+      if (!req.url.startsWith("/internal/")) return;
+      if (!constantTimeTokenMatches(internalTools.token, req.headers.authorization)) {
+        return reply.code(404).send({ error: "not found" });
+      }
+    });
+
+    app.get<{ Params: { botId: string } }>("/internal/bots/:botId/memory", async (req, reply) => {
+      if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "not found" });
+      return { memory: store.botMemory(req.params.botId) };
+    });
+
+    app.put<{ Params: { botId: string }; Body: unknown }>(
+      "/internal/bots/:botId/memory",
+      async (req, reply) => {
+        if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "not found" });
+        if (!isRecord(req.body) || typeof req.body.text !== "string") {
+          return reply.code(400).send({ error: "text must be a string" });
+        }
+        try {
+          return { memory: store.setBotMemory(req.params.botId, req.body.text) };
+        } catch (error) {
+          return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+        }
+      },
+    );
+
+    app.get<{ Params: { botId: string } }>("/internal/bots/:botId/routines", async (req, reply) => {
+      if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "not found" });
+      return store.listRoutines(req.params.botId);
+    });
+
+    app.post<{ Params: { botId: string }; Body: unknown }>(
+      "/internal/bots/:botId/routine-proposals",
+      async (req, reply) => {
+        const { botId } = req.params;
+        const bot = store.getBot(botId);
+        if (!bot) return reply.code(404).send({ error: "not found" });
+        try {
+          if (!isRecord(req.body)) throw badRequest("proposal payload must be an object");
+          const operation = req.body.operation;
+          if (operation !== "create" && operation !== "update" && operation !== "delete") {
+            throw badRequest("operation must be create, update, or delete");
+          }
+          const targetRoutineId = operation === "create"
+            ? undefined
+            : boundedString(req.body.targetRoutineId, "targetRoutineId", 200, true);
+          const target = targetRoutineId
+            ? store.listRoutines(botId).find((routine) => routine.id === targetRoutineId)
+            : undefined;
+          if (operation !== "create" && !target) return reply.code(404).send({ error: "not found" });
+
+          const suppliedPrompt = boundedString(
+            req.body.prompt,
+            "prompt",
+            MAX_ROUTINE_PROMPT_BYTES,
+            operation === "create",
+          );
+          const suppliedIntervalMs = intervalMsFromMinutes(
+            req.body.intervalMinutes,
+            operation === "create",
+          );
+          if (operation === "update" && suppliedPrompt === undefined && suppliedIntervalMs === undefined) {
+            throw badRequest("an update must supply prompt or intervalMinutes");
+          }
+          const proposal = store.createRoutineProposal({
+            botId,
+            operation,
+            targetRoutineId,
+            prompt: suppliedPrompt ?? target?.prompt,
+            intervalMs: suppliedIntervalMs ?? target?.intervalMs,
+            reason: boundedString(req.body.reason, "reason", MAX_ROUTINE_REASON_BYTES, false),
+          });
+          const event: RuntimeEvent = {
+            eventId: newEventId(),
+            provider: bot.engine,
+            providerInstanceId: botId,
+            threadId: botId,
+            createdAt: new Date().toISOString(),
+            type: "routine.proposed",
+            proposal,
+          };
+          bus.emit(event);
+          return { proposal };
+        } catch (error) {
+          if ((error as { statusCode?: number }).statusCode === 400) {
+            return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+          }
+          throw error;
+        }
+      },
+    );
+  }
 
   // Admin routes the supervisor calls during graceful shutdown, before it kills
   // the harness process.
@@ -323,6 +478,53 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { ok: true };
   });
 
+  app.post<{
+    Params: { botId: string; proposalId: string };
+    Body: unknown;
+  }>("/bots/:botId/routine-proposals/:proposalId/decision", async (req, reply) => {
+    const { botId, proposalId } = req.params;
+    const bot = store.getBot(botId);
+    if (!bot) return reply.code(404).send({ error: "bot not found" });
+    if (!isRecord(req.body) || (req.body.decision !== "approve" && req.body.decision !== "reject")) {
+      return reply.code(400).send({ error: "decision must be approve or reject" });
+    }
+    const existing = store.getRoutineProposal(proposalId);
+    if (!existing || existing.botId !== botId) {
+      return reply.code(404).send({ error: "routine proposal not found" });
+    }
+    try {
+      const result = store.decideRoutineProposal(
+        botId,
+        proposalId,
+        req.body.decision === "approve" ? "approved" : "rejected",
+      );
+      if (!result.replayed) {
+        const event: RuntimeEvent = {
+          eventId: newEventId(),
+          provider: bot.engine,
+          providerInstanceId: botId,
+          threadId: botId,
+          createdAt: result.proposal.decidedAt!,
+          type: "routine.proposal.resolved",
+          proposal: result.proposal as typeof result.proposal & {
+            status: "approved" | "rejected";
+            decidedAt: string;
+          },
+        };
+        bus.emit(event);
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("conflicts")) {
+        return reply.code(409).send({ error: error.message });
+      }
+      if (error instanceof Error && error.message.includes("not found")) {
+        return reply.code(404).send({ error: error.message });
+      }
+      throw error;
+    }
+  });
+
   app.post<{ Params: { botId: string } }>("/bots/:botId/duplicate", async (req, reply) => {
     const source = store.getBot(req.params.botId);
     if (!source) return reply.code(404).send({ error: "bot not found" });
@@ -341,7 +543,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     async (req, reply) => {
       const botId = req.params.botId;
       if (!store.getBot(botId)) return reply.code(404).send({ error: "bot not found" });
-      return runTurn({ store, registry, bus, containers }, botId, req.body.text);
+      return runTurn({ store, registry, bus, containers, internalTools }, botId, req.body.text);
     },
   );
 

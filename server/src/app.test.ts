@@ -57,6 +57,32 @@ function freshAppWithoutFake() {
   return { dir, bus, registry, store, config, app };
 }
 
+function freshInternalApp(token = "test-internal-token") {
+  const dir = mkdtempSync(join(tmpdir(), "lf-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus);
+  registry.register(fakeDriver);
+  const store = openStore(dir);
+  const config = openConfigStore(dir);
+  const internalTools = {
+    token,
+    baseUrl: "http://127.0.0.1:8799",
+    command: process.execPath,
+    args: ["D:/absolute/internal-tools-mcp.mjs"],
+  };
+  const app = buildApp({ store, registry, bus, config, internalTools });
+  cleanups.push(async () => {
+    await app.close();
+    store.close();
+  });
+  return { dir, bus, registry, store, config, app, internalTools };
+}
+
+function internalHeaders(token = "test-internal-token") {
+  return { authorization: `Bearer ${token}` };
+}
+
 test("create bot then run a turn emits and persists the user message first", async () => {
   const { bus, store, app } = freshApp();
   const live: RuntimeEvent[] = [];
@@ -340,6 +366,59 @@ test.each([
   expect(sendTurn.mock.calls[1]?.[0].integrations).toBeUndefined();
 });
 
+test.each([
+  { engine: "fake", driver: fakeDriver, supportsAgentTools: false },
+  { engine: "ghcp", driver: ghcpDriver, supportsAgentTools: true },
+])("agent tools and identity claims follow $engine agentsMcp capability", async ({
+  engine,
+  driver,
+  supportsAgentTools,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "lf-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus);
+  registry.register(driver);
+  const store = openStore(dir);
+  cleanups.push(async () => {
+    await registry.disposeAll();
+    store.close();
+  });
+  const bot = store.createBot({ name: "Planner", engine });
+  const instance = await registry.ensureInstance(engine, bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn").mockResolvedValue({ turnId: "turn-1" });
+  const internalTools = {
+    token: "high-entropy-secret",
+    baseUrl: "http://127.0.0.1:8799",
+    command: process.execPath,
+    args: ["D:/absolute/internal-tools-mcp.mjs"],
+  };
+
+  await runTurn({ store, registry, bus, internalTools }, bot.id, "plan it");
+
+  const turn = sendTurn.mock.calls[0]?.[0];
+  if (supportsAgentTools) {
+    expect(turn.integrations?.agents).toEqual({
+      command: process.execPath,
+      args: ["D:/absolute/internal-tools-mcp.mjs"],
+      env: {
+        LOCALFLEET_INTERNAL_BASE_URL: "http://127.0.0.1:8799",
+        LOCALFLEET_INTERNAL_TOKEN: "high-entropy-secret",
+        LOCALFLEET_BOT_ID: bot.id,
+      },
+    });
+    expect(turn.system).toContain("curate your private memory directly");
+    expect(turn.system).toContain("list routines and propose routine changes");
+    expect(turn.system).toContain("Routine changes require user approval");
+    expect(turn.system).toContain("never claim they are scheduled until approved");
+    expect(turn.system).not.toContain("high-entropy-secret");
+  } else {
+    expect(turn.integrations).toBeUndefined();
+    expect(turn.system).not.toContain("curate your private memory directly");
+    expect(turn.system).not.toContain("list routines and propose routine changes");
+  }
+});
+
 test("bot API responses omit private memory and legacy system fields", async () => {
   const { app, store } = freshApp();
   const bot = store.createBot({ name: "Private", engine: "fake" });
@@ -516,4 +595,181 @@ test("duplicate rejects a stored bot whose engine is no longer registered", asyn
   expect(duplicate.statusCode).toBe(400);
   expect(duplicate.json()).toEqual({ error: "unknown engine" });
   expect(store.listBots()).toEqual([source]);
+});
+
+test("internal endpoints are absent without config and hide bad or missing tokens", async () => {
+  const { app: disabled } = freshApp();
+  const disabledResponse = await disabled.inject({ method: "GET", url: "/internal/bots/nope/memory" });
+  expect(disabledResponse.statusCode).toBe(404);
+
+  const { app, store } = freshInternalApp("correct-secret-token");
+  const bot = store.createBot({ name: "Private", engine: "fake" });
+  store.setBotMemory(bot.id, "private fact");
+
+  for (const authorization of [undefined, "Bearer wrong-token"]) {
+    const response = await app.inject({
+      method: "GET",
+      url: `/internal/bots/${bot.id}/memory`,
+      headers: authorization ? { authorization } : {},
+    });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: "not found" });
+    expect(response.body).not.toContain("private fact");
+    expect(response.body).not.toContain("correct-secret-token");
+  }
+});
+
+test("internal memory is private per bot and preserves the Store UTF-8 bound", async () => {
+  const { app, store } = freshInternalApp();
+  const first = store.createBot({ name: "First", engine: "fake" });
+  const second = store.createBot({ name: "Second", engine: "fake" });
+  store.setBotMemory(second.id, "second-only");
+
+  const update = await app.inject({
+    method: "PUT",
+    url: `/internal/bots/${first.id}/memory`,
+    headers: internalHeaders(),
+    payload: { text: "first-only" },
+  });
+  expect(update.statusCode).toBe(200);
+  expect(update.json()).toEqual({ memory: "first-only" });
+  expect(store.botMemory(first.id)).toBe("first-only");
+  expect(store.botMemory(second.id)).toBe("second-only");
+
+  const overflow = await app.inject({
+    method: "PUT",
+    url: `/internal/bots/${first.id}/memory`,
+    headers: internalHeaders(),
+    payload: { text: "é".repeat(8 * 1024 + 1) },
+  });
+  expect(overflow.statusCode).toBe(400);
+  expect(overflow.json().error).toContain("16384 UTF-8 bytes");
+  expect(store.botMemory(first.id)).toBe("first-only");
+});
+
+test("internal routines and proposals are scoped to the token bot and validated server-side", async () => {
+  const { app, store } = freshInternalApp();
+  const first = store.createBot({ name: "First", engine: "fake" });
+  const second = store.createBot({ name: "Second", engine: "fake" });
+  const firstRoutine = store.createRoutine({ botId: first.id, prompt: "First task", intervalMs: 60_000 });
+  store.createRoutine({ botId: second.id, prompt: "Second secret", intervalMs: 120_000 });
+
+  const listed = await app.inject({
+    method: "GET",
+    url: `/internal/bots/${first.id}/routines`,
+    headers: internalHeaders(),
+  });
+  expect(listed.json()).toEqual([firstRoutine]);
+  expect(listed.body).not.toContain("Second secret");
+
+  const crossBot = await app.inject({
+    method: "POST",
+    url: `/internal/bots/${second.id}/routine-proposals`,
+    headers: internalHeaders(),
+    payload: { operation: "delete", targetRoutineId: firstRoutine.id },
+  });
+  expect(crossBot.statusCode).toBe(404);
+  expect(store.listRoutineProposals(second.id)).toEqual([]);
+
+  const invalidCases = [
+    { operation: "create", prompt: "", intervalMinutes: 1 },
+    { operation: "create", prompt: "x", intervalMinutes: 0 },
+    { operation: "create", prompt: "x".repeat(20_001), intervalMinutes: 1 },
+    { operation: "run", prompt: "x", intervalMinutes: 1 },
+  ];
+  for (const payload of invalidCases) {
+    const response = await app.inject({
+      method: "POST",
+      url: `/internal/bots/${first.id}/routine-proposals`,
+      headers: internalHeaders(),
+      payload,
+    });
+    expect(response.statusCode).toBe(400);
+  }
+});
+
+test("internal proposal persists and emits a canonical event without changing routines", async () => {
+  const { app, store } = freshInternalApp();
+  const bot = store.createBot({ name: "Planner", engine: "fake" });
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/internal/bots/${bot.id}/routine-proposals`,
+    headers: internalHeaders(),
+    payload: {
+      operation: "create",
+      prompt: "Review alerts",
+      intervalMinutes: 15,
+      reason: "Catch regressions",
+    },
+  });
+
+  expect(response.statusCode).toBe(200);
+  const proposal = response.json().proposal;
+  expect(proposal).toMatchObject({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Review alerts",
+    intervalMs: 900_000,
+    reason: "Catch regressions",
+    status: "pending",
+  });
+  expect(store.listRoutines(bot.id)).toEqual([]);
+  expect(store.readThread(bot.id)).toContainEqual(expect.objectContaining({
+    type: "routine.proposed",
+    proposal,
+  }));
+});
+
+test("user decisions enforce ownership, resolve once, and emit only after an atomic decision", async () => {
+  const { app, store } = freshInternalApp();
+  const owner = store.createBot({ name: "Owner", engine: "fake" });
+  const other = store.createBot({ name: "Other", engine: "fake" });
+  const proposal = store.createRoutineProposal({
+    botId: owner.id,
+    operation: "create",
+    prompt: "Review alerts",
+    intervalMs: 60_000,
+  });
+
+  const invalid = await app.inject({
+    method: "POST",
+    url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    payload: { decision: "later" },
+  });
+  expect(invalid.statusCode).toBe(400);
+
+  const crossBot = await app.inject({
+    method: "POST",
+    url: `/bots/${other.id}/routine-proposals/${proposal.id}/decision`,
+    payload: { decision: "approve" },
+  });
+  expect(crossBot.statusCode).toBe(404);
+
+  const approved = await app.inject({
+    method: "POST",
+    url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    payload: { decision: "approve" },
+  });
+  expect(approved.statusCode).toBe(200);
+  expect(approved.json().proposal.status).toBe("approved");
+  expect(store.listRoutines(owner.id)).toHaveLength(1);
+
+  const replay = await app.inject({
+    method: "POST",
+    url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    payload: { decision: "approve" },
+  });
+  expect(replay.statusCode).toBe(200);
+  expect(replay.json().replayed).toBe(true);
+  expect(store.listRoutines(owner.id)).toHaveLength(1);
+
+  const conflict = await app.inject({
+    method: "POST",
+    url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    payload: { decision: "reject" },
+  });
+  expect(conflict.statusCode).toBe(409);
+  expect(store.readThread(owner.id).filter((event) => event.type === "routine.proposal.resolved"))
+    .toHaveLength(1);
 });

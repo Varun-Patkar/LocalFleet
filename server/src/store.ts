@@ -12,6 +12,27 @@ export interface Routine {
   lastRunAt: number;
 }
 
+export type RoutineProposalOperation = "create" | "update" | "delete";
+export type RoutineProposalStatus = "pending" | "approved" | "rejected";
+
+export interface RoutineProposal {
+  id: string;
+  botId: string;
+  operation: RoutineProposalOperation;
+  targetRoutineId?: string;
+  prompt?: string;
+  intervalMs?: number;
+  reason?: string;
+  status: RoutineProposalStatus;
+  createdAt: string;
+  decidedAt?: string;
+}
+
+export interface RoutineProposalDecision {
+  proposal: RoutineProposal;
+  replayed: boolean;
+}
+
 export interface Bot {
   id: string;
   name: string;
@@ -36,7 +57,23 @@ export interface Store {
   readThread(threadId: string): RuntimeEvent[];
   createRoutine(input: { botId: string; prompt: string; intervalMs: number }): Routine;
   listRoutines(botId: string): Routine[];
+  updateRoutine(botId: string, id: string, patch: { prompt?: string; intervalMs?: number }): Routine;
   deleteRoutine(id: string): void;
+  createRoutineProposal(input: {
+    botId: string;
+    operation: RoutineProposalOperation;
+    targetRoutineId?: string;
+    prompt?: string;
+    intervalMs?: number;
+    reason?: string;
+  }): RoutineProposal;
+  listRoutineProposals(botId: string): RoutineProposal[];
+  getRoutineProposal(id: string): RoutineProposal | undefined;
+  decideRoutineProposal(
+    botId: string,
+    id: string,
+    decision: Exclude<RoutineProposalStatus, "pending">,
+  ): RoutineProposalDecision;
   dueRoutines(now: number): Routine[];
   markRun(id: string, now: number): void;
   close(): void;
@@ -48,6 +85,19 @@ interface RoutineRow {
   prompt: string;
   intervalMs: number;
   lastRunAt: number;
+}
+
+interface RoutineProposalRow {
+  id: string;
+  botId: string;
+  operation: RoutineProposalOperation;
+  targetRoutineId: string | null;
+  prompt: string | null;
+  intervalMs: number | null;
+  reason: string | null;
+  status: RoutineProposalStatus;
+  createdAt: string;
+  decidedAt: string | null;
 }
 
 interface BotRow {
@@ -71,6 +121,21 @@ function rowToBot(row: BotRow): Bot {
     pinned: row.pinned !== 0,
     unread: row.unread !== 0,
     hidden: row.hidden !== 0,
+  };
+}
+
+function rowToRoutineProposal(row: RoutineProposalRow): RoutineProposal {
+  return {
+    id: row.id,
+    botId: row.botId,
+    operation: row.operation,
+    targetRoutineId: row.targetRoutineId ?? undefined,
+    prompt: row.prompt ?? undefined,
+    intervalMs: row.intervalMs ?? undefined,
+    reason: row.reason ?? undefined,
+    status: row.status,
+    createdAt: row.createdAt,
+    decidedAt: row.decidedAt ?? undefined,
   };
 }
 
@@ -190,6 +255,20 @@ export function openStore(dataDir: string): Store {
       prompt TEXT NOT NULL,
       intervalMs INTEGER NOT NULL,
       lastRunAt INTEGER NOT NULL
+    )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS routine_proposals (
+      id TEXT PRIMARY KEY,
+      botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      operation TEXT NOT NULL CHECK (operation IN ('create', 'update', 'delete')),
+      targetRoutineId TEXT,
+      prompt TEXT,
+      intervalMs INTEGER,
+      reason TEXT,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+      createdAt TEXT NOT NULL,
+      decidedAt TEXT
     )`,
   );
 
@@ -324,8 +403,95 @@ export function openStore(dataDir: string): Store {
         .prepare(`SELECT * FROM routines WHERE botId = ? ORDER BY id`)
         .all(botId) as RoutineRow[];
     },
+    updateRoutine(botId, id, patch) {
+      const current = db.prepare(`SELECT * FROM routines WHERE id = ? AND botId = ?`).get(id, botId) as
+        | RoutineRow
+        | undefined;
+      if (!current) throw new Error("routine not found");
+      const next = { ...current, ...patch };
+      db.prepare(`UPDATE routines SET prompt = ?, intervalMs = ? WHERE id = ? AND botId = ?`)
+        .run(next.prompt, next.intervalMs, id, botId);
+      return next;
+    },
     deleteRoutine(id) {
       db.prepare(`DELETE FROM routines WHERE id = ?`).run(id);
+    },
+    createRoutineProposal(input) {
+      if (!this.getBot(input.botId)) throw new Error(`bot not found: ${input.botId}`);
+      const proposal: RoutineProposal = {
+        id: newId(),
+        botId: input.botId,
+        operation: input.operation,
+        targetRoutineId: input.targetRoutineId,
+        prompt: input.prompt,
+        intervalMs: input.intervalMs,
+        reason: input.reason,
+        status: "pending",
+        createdAt: new Date().toISOString(),
+      };
+      db.prepare(
+        `INSERT INTO routine_proposals
+          (id, botId, operation, targetRoutineId, prompt, intervalMs, reason, status, createdAt, decidedAt)
+         VALUES (@id, @botId, @operation, @targetRoutineId, @prompt, @intervalMs, @reason, @status, @createdAt, @decidedAt)`,
+      ).run({
+        ...proposal,
+        targetRoutineId: proposal.targetRoutineId ?? null,
+        prompt: proposal.prompt ?? null,
+        intervalMs: proposal.intervalMs ?? null,
+        reason: proposal.reason ?? null,
+        decidedAt: null,
+      });
+      return proposal;
+    },
+    listRoutineProposals(botId) {
+      return (db.prepare(`SELECT * FROM routine_proposals WHERE botId = ? ORDER BY createdAt, id`).all(botId) as RoutineProposalRow[])
+        .map(rowToRoutineProposal);
+    },
+    getRoutineProposal(id) {
+      const row = db.prepare(`SELECT * FROM routine_proposals WHERE id = ?`).get(id) as
+        | RoutineProposalRow
+        | undefined;
+      return row ? rowToRoutineProposal(row) : undefined;
+    },
+    decideRoutineProposal(botId, id, decision) {
+      return db.transaction((): RoutineProposalDecision => {
+        const row = db.prepare(`SELECT * FROM routine_proposals WHERE id = ? AND botId = ?`).get(id, botId) as
+          | RoutineProposalRow
+          | undefined;
+        if (!row) throw new Error("routine proposal not found");
+        const proposal = rowToRoutineProposal(row);
+        if (proposal.status !== "pending") {
+          if (proposal.status === decision) return { proposal, replayed: true };
+          throw new Error("routine proposal decision conflicts with its existing status");
+        }
+
+        if (decision === "approved") {
+          if (proposal.operation === "create") {
+            db.prepare(
+              `INSERT INTO routines (id, botId, prompt, intervalMs, lastRunAt) VALUES (?, ?, ?, ?, 0)`,
+            ).run(newId(), botId, proposal.prompt, proposal.intervalMs);
+          } else {
+            const target = db.prepare(`SELECT * FROM routines WHERE id = ? AND botId = ?`)
+              .get(proposal.targetRoutineId, botId) as RoutineRow | undefined;
+            if (!target) throw new Error("routine not found");
+            if (proposal.operation === "update") {
+              db.prepare(`UPDATE routines SET prompt = ?, intervalMs = ? WHERE id = ? AND botId = ?`).run(
+                proposal.prompt ?? target.prompt,
+                proposal.intervalMs ?? target.intervalMs,
+                target.id,
+                botId,
+              );
+            } else {
+              db.prepare(`DELETE FROM routines WHERE id = ? AND botId = ?`).run(target.id, botId);
+            }
+          }
+        }
+
+        const decidedAt = new Date().toISOString();
+        db.prepare(`UPDATE routine_proposals SET status = ?, decidedAt = ? WHERE id = ? AND status = 'pending'`)
+          .run(decision, decidedAt, id);
+        return { proposal: { ...proposal, status: decision, decidedAt }, replayed: false };
+      })();
     },
     dueRoutines(now) {
       return db

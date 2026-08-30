@@ -36,7 +36,7 @@ export function composeBotIdentity(input: ComposeBotIdentityInput): string {
   }
   if (input.capabilities.routines) {
     capabilityRules.push(
-      "Routine tools are available in this turn; distinguish immediate work from a scheduled routine proposal, and schedule only with the user's approval.",
+      "Agent tools are available in this turn: you may curate your private memory directly, and may list routines and propose routine changes. Routine changes require user approval; never claim they are scheduled until approved.",
     );
   }
 

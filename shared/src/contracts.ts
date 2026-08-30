@@ -89,9 +89,9 @@ export interface SendTurnInput {
       generation?: string;
       scope?: "local-computer";
     };
-    /** Peer-agent comms: an MCP proxy (list_bots / ask_bot) that routes back
-     * through the harness so this bot can message other bots. The harness
-     * owns turns, permissions, and recursion limits; the proxy only forwards. */
+    /** Harness-owned agent tools exposed through a scoped MCP proxy. There
+     * are no peer communications yet; currently this carries private memory
+     * and user-approved routine proposal tools. */
     agents?: { command: string; args: string[]; env: Record<string, string> };
   };
   cwd?: string;

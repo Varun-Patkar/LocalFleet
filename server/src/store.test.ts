@@ -241,3 +241,110 @@ test("updates and deletes bot presentation fields", () => {
   expect(s.deleteBot(bot.id)).toBe(false);
   s.close();
 });
+
+test("a pending routine proposal is durable and does not mutate routines", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const s = openStore(dir);
+  const bot = s.createBot({ name: "Planner", engine: "lmstudio" });
+
+  const proposal = s.createRoutineProposal({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Summarize the inbox",
+    intervalMs: 3_600_000,
+    reason: "A durable daily habit",
+  });
+
+  expect(proposal).toMatchObject({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Summarize the inbox",
+    intervalMs: 3_600_000,
+    reason: "A durable daily habit",
+    status: "pending",
+  });
+  expect(s.listRoutineProposals(bot.id)).toEqual([proposal]);
+  expect(s.getRoutineProposal(proposal.id)).toEqual(proposal);
+  expect(s.listRoutines(bot.id)).toEqual([]);
+  s.close();
+});
+
+test("proposal approval applies create exactly once and rejects a conflicting replay", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const s = openStore(dir);
+  const bot = s.createBot({ name: "Planner", engine: "lmstudio" });
+  const proposal = s.createRoutineProposal({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Check build health",
+    intervalMs: 60_000,
+  });
+
+  const first = s.decideRoutineProposal(bot.id, proposal.id, "approved");
+  const replay = s.decideRoutineProposal(bot.id, proposal.id, "approved");
+
+  expect(first.replayed).toBe(false);
+  expect(first.proposal.status).toBe("approved");
+  expect(replay.replayed).toBe(true);
+  expect(replay.proposal).toEqual(first.proposal);
+  expect(s.listRoutines(bot.id)).toHaveLength(1);
+  expect(s.listRoutines(bot.id)[0]).toMatchObject({
+    prompt: "Check build health",
+    intervalMs: 60_000,
+  });
+  expect(() => s.decideRoutineProposal(bot.id, proposal.id, "rejected")).toThrow(
+    "routine proposal decision conflicts with its existing status",
+  );
+  expect(s.listRoutines(bot.id)).toHaveLength(1);
+  s.close();
+});
+
+test("proposal decisions enforce bot ownership and atomically apply updates and deletes", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const s = openStore(dir);
+  const owner = s.createBot({ name: "Owner", engine: "lmstudio" });
+  const other = s.createBot({ name: "Other", engine: "lmstudio" });
+  const routine = s.createRoutine({ botId: owner.id, prompt: "Old", intervalMs: 60_000 });
+  const update = s.createRoutineProposal({
+    botId: owner.id,
+    operation: "update",
+    targetRoutineId: routine.id,
+    prompt: "New",
+    intervalMs: 120_000,
+  });
+
+  expect(() => s.decideRoutineProposal(other.id, update.id, "approved")).toThrow(
+    "routine proposal not found",
+  );
+  expect(s.listRoutines(owner.id)[0]).toMatchObject({ prompt: "Old", intervalMs: 60_000 });
+  s.decideRoutineProposal(owner.id, update.id, "approved");
+  expect(s.listRoutines(owner.id)[0]).toMatchObject({ prompt: "New", intervalMs: 120_000 });
+
+  const deletion = s.createRoutineProposal({
+    botId: owner.id,
+    operation: "delete",
+    targetRoutineId: routine.id,
+  });
+  s.decideRoutineProposal(owner.id, deletion.id, "approved");
+  expect(s.listRoutines(owner.id)).toEqual([]);
+  s.close();
+});
+
+test("routine updates require ownership and deleting a bot cascades its proposals", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const s = openStore(dir);
+  const owner = s.createBot({ name: "Owner", engine: "lmstudio" });
+  const other = s.createBot({ name: "Other", engine: "lmstudio" });
+  const routine = s.createRoutine({ botId: owner.id, prompt: "Old", intervalMs: 60_000 });
+  const proposal = s.createRoutineProposal({
+    botId: owner.id,
+    operation: "delete",
+    targetRoutineId: routine.id,
+  });
+
+  expect(() => s.updateRoutine(other.id, routine.id, { prompt: "Stolen" })).toThrow("routine not found");
+  expect(s.updateRoutine(owner.id, routine.id, { prompt: "Owned" }).prompt).toBe("Owned");
+  expect(s.deleteBot(owner.id)).toBe(true);
+  expect(s.getRoutineProposal(proposal.id)).toBeUndefined();
+  s.close();
+});

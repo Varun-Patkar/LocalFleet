@@ -18,6 +18,19 @@ export interface RuntimeEventBase {
   raw?: { source: string; payload: unknown };
 }
 
+export interface RoutineProposalEventDetails {
+  id: string;
+  botId: string;
+  operation: "create" | "update" | "delete";
+  targetRoutineId?: string;
+  prompt?: string;
+  intervalMs?: number;
+  reason?: string;
+  status: "pending" | "approved" | "rejected";
+  createdAt: string;
+  decidedAt?: string;
+}
+
 export type RuntimeEvent = RuntimeEventBase &
   (
     | { type: "session.started"; sessionId: string | null; model?: string | null }
@@ -65,6 +78,11 @@ export type RuntimeEvent = RuntimeEventBase &
          * was already gone and the action never ran */
         source: "user" | "auto" | "timeout" | "system" | "unavailable" | "peer";
         approvalScope?: "local-computer";
+      }
+    | { type: "routine.proposed"; proposal: RoutineProposalEventDetails }
+    | {
+        type: "routine.proposal.resolved";
+        proposal: RoutineProposalEventDetails & { status: "approved" | "rejected"; decidedAt: string };
       }
     | { type: "thread.token-usage.updated"; input: number; output: number }
     // `setup: true` marks a failure the user fixes by installing or

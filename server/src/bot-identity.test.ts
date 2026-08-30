@@ -35,7 +35,7 @@ describe("composeBotIdentity", () => {
     expect(withComputer).toContain("perform immediate computer work");
   });
 
-  test("mentions scheduled routine proposals only when routine tools are available", () => {
+  test("mentions direct memory and user-approved routine proposals only when agent tools are available", () => {
     const withoutRoutines = composeBotIdentity({ displayName: "Scout", memory: "", capabilities: {} });
     const withRoutines = composeBotIdentity({
       displayName: "Scout",
@@ -43,8 +43,10 @@ describe("composeBotIdentity", () => {
       capabilities: { routines: true },
     });
 
-    expect(withoutRoutines).not.toContain("scheduled routine proposal");
-    expect(withRoutines).toContain("distinguish immediate work from a scheduled routine proposal");
+    expect(withoutRoutines).not.toContain("curate your private memory directly");
+    expect(withRoutines).toContain("curate your private memory directly");
+    expect(withRoutines).toContain("Routine changes require user approval");
+    expect(withRoutines).toContain("never claim they are scheduled until approved");
   });
 
   test("quotes the display name as data rather than allowing it to add prompt lines", () => {

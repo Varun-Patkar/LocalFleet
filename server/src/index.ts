@@ -1,4 +1,5 @@
-import { buildApp, runTurn } from "./app.ts";
+import { randomBytes } from "node:crypto";
+import { buildApp, INTERNAL_TOOLS_PROXY_PATH, runTurn } from "./app.ts";
 import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
 import { EventBus } from "./harness/bus.ts";
@@ -20,16 +21,22 @@ const registry = new Registry(bus, (engine) => {
   return {};
 });
 const containers = new ContainerManager(dockerRunner, DATA_DIR);
+const internalTools = {
+  token: randomBytes(32).toString("base64url"),
+  baseUrl: `http://127.0.0.1:${HARNESS_PORT}`,
+  command: process.execPath,
+  args: [INTERNAL_TOOLS_PROXY_PATH],
+};
 
 // --- Drivers registered in production ---
 registry.register(lmstudioDriver); // Task 8
 registry.register(openaiRemoteDriver);
 registry.register(ghcpDriver); // Task 12
 
-const app = buildApp({ store, registry, bus, config: configStore, containers });
+const app = buildApp({ store, registry, bus, config: configStore, containers, internalTools });
 
 const scheduler = new Scheduler(store, (botId, text) => {
-  void runTurn({ store, registry, bus, containers }, botId, text);
+  void runTurn({ store, registry, bus, containers, internalTools }, botId, text);
 });
 scheduler.start();
 
