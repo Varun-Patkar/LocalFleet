@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, expect } from "vitest";
 import { ghcpDriver } from "./ghcp.ts";
 import { fakeCopilotCommand } from "../testing/fake-copilot.ts";
@@ -98,6 +98,63 @@ test("spawns ACP with model and @-prefixed MCP config", async () => {
   expect(invocations[0]).toEqual(expect.arrayContaining(["--additional-mcp-config"]));
   expect(invocations[0].find((value) => value.startsWith("@"))).toBeDefined();
   await inst.dispose();
+});
+
+test("protects and deletes token-bearing MCP config on dispose", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-secret", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ argvPath }) },
+  });
+
+  await inst.adapter.sendTurn({
+    threadId: "g-secret",
+    text: "hello",
+    integrations: { agents: { command: "node", args: ["proxy.mjs"], env: { LOCALFLEET_INTERNAL_TOKEN: "secret" } } },
+  });
+  await waitForCompletion(inst, "g-secret");
+  const configPath = readInvocations(argvPath)[0].find((value) => value.startsWith("@"))!.slice(1);
+  expect(readFileSync(configPath, "utf8")).toContain("secret");
+  if (process.platform !== "win32") {
+    expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    expect(statSync(dirname(configPath)).mode & 0o777).toBe(0o700);
+  }
+
+  await inst.dispose();
+  expect(existsSync(configPath)).toBe(false);
+  expect(existsSync(dirname(configPath))).toBe(false);
+});
+
+test("deletes the previous MCP config on respawn and failed initialization", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-residue", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ argvPath }) },
+  });
+  await inst.adapter.sendTurn({
+    threadId: "g-residue", text: "one",
+    integrations: { agents: { command: "node", args: [], env: { LOCALFLEET_INTERNAL_TOKEN: "first" } } },
+  });
+  await waitForCompletion(inst, "g-residue");
+  const firstPath = readInvocations(argvPath)[0].find((value) => value.startsWith("@"))!.slice(1);
+  await inst.adapter.sendTurn({ threadId: "g-residue", text: "two", model: "changed" });
+  await waitForCompletion(inst, "g-residue");
+  expect(existsSync(firstPath)).toBe(false);
+  await inst.dispose();
+
+  const failedArgvPath = makeArgvPath();
+  const failed = await ghcpDriver.create({
+    instanceId: "g-failed-secret", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ argvPath: failedArgvPath, initialize: "fail" }) },
+  });
+  await failed.adapter.sendTurn({
+    threadId: "g-failed-secret", text: "fail",
+    integrations: { agents: { command: "node", args: [], env: { LOCALFLEET_INTERNAL_TOKEN: "failed" } } },
+  });
+  await waitForCompletion(failed, "g-failed-secret");
+  const failedPath = readInvocations(failedArgvPath)[0].find((value) => value.startsWith("@"))!.slice(1);
+  expect(existsSync(failedPath)).toBe(false);
+  await failed.dispose();
 });
 
 test("respawns the child when model changes because it is process-level", async () => {

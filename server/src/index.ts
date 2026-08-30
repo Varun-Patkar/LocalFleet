@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { buildApp, INTERNAL_TOOLS_PROXY_PATH, runTurn } from "./app.ts";
 import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
@@ -10,6 +9,7 @@ import { openaiRemoteDriver } from "./drivers/openai-remote.ts";
 import { ContainerManager, dockerRunner } from "./container/manager.ts";
 import { Scheduler } from "./routines/scheduler.ts";
 import { DATA_DIR, HARNESS_PORT } from "./config.ts";
+import { BotCapabilityAuthority } from "./bot-capabilities.ts";
 
 const store = openStore(DATA_DIR);
 const configStore = openConfigStore(DATA_DIR);
@@ -22,7 +22,7 @@ const registry = new Registry(bus, (engine) => {
 });
 const containers = new ContainerManager(dockerRunner, DATA_DIR);
 const internalTools = {
-  token: randomBytes(32).toString("base64url"),
+  capabilities: new BotCapabilityAuthority(),
   baseUrl: `http://127.0.0.1:${HARNESS_PORT}`,
   command: process.execPath,
   args: [INTERNAL_TOOLS_PROXY_PATH],

@@ -2,7 +2,6 @@ import { createInterface } from "node:readline";
 
 const baseUrl = process.env.LOCALFLEET_INTERNAL_BASE_URL ?? "";
 const token = process.env.LOCALFLEET_INTERNAL_TOKEN ?? "";
-const botId = process.env.LOCALFLEET_BOT_ID ?? "";
 const protocolVersion = "2024-11-05";
 
 const tools = [
@@ -84,7 +83,7 @@ function requireNumber(args, name) {
 }
 
 async function internalRequest(path, options = {}) {
-  if (!baseUrl || !token || !botId) throw new Error("LocalFleet internal tools are not configured");
+  if (!baseUrl || !token) throw new Error("LocalFleet internal tools are not configured");
   const response = await fetch(new URL(path, baseUrl), {
     ...options,
     headers: {
@@ -107,26 +106,25 @@ async function internalRequest(path, options = {}) {
 async function callTool(name, rawArguments) {
   try {
     const args = requireObject(rawArguments);
-    const scope = `/internal/bots/${encodeURIComponent(botId)}`;
     switch (name) {
       case "read_memory": {
-        const result = await internalRequest(`${scope}/memory`);
+        const result = await internalRequest("/internal/memory");
         return textResult(typeof result?.memory === "string" ? result.memory : "");
       }
       case "update_memory": {
         const text = requireString(args, "text");
-        await internalRequest(`${scope}/memory`, { method: "PUT", body: JSON.stringify({ text }) });
+        await internalRequest("/internal/memory", { method: "PUT", body: JSON.stringify({ text }) });
         return textResult("Private memory replaced.");
       }
       case "list_routines": {
-        const result = await internalRequest(`${scope}/routines`);
+        const result = await internalRequest("/internal/routines");
         return textResult(JSON.stringify(Array.isArray(result) ? result : [], null, 2));
       }
       case "propose_routine": {
         const prompt = requireString(args, "prompt");
         const intervalMinutes = requireNumber(args, "interval_minutes");
         const reason = optionalString(args, "reason");
-        const result = await internalRequest(`${scope}/routine-proposals`, {
+        const result = await internalRequest("/internal/routine-proposals", {
           method: "POST",
           body: JSON.stringify({ operation: "create", prompt, intervalMinutes, ...(reason === undefined ? {} : { reason }) }),
         });
@@ -141,7 +139,7 @@ async function callTool(name, rawArguments) {
           ? undefined
           : requireNumber(args, "interval_minutes");
         const reason = optionalString(args, "reason");
-        const result = await internalRequest(`${scope}/routine-proposals`, {
+        const result = await internalRequest("/internal/routine-proposals", {
           method: "POST",
           body: JSON.stringify({
             operation: action,

@@ -30,11 +30,11 @@ test("spawned proxy serves MCP over clean newline JSON-RPC and encodes HTTP fail
         body,
       });
       res.setHeader("Content-Type", "application/json");
-      if (req.method === "GET" && req.url === "/internal/bots/bot-1/memory") {
+      if (req.method === "GET" && req.url === "/internal/memory") {
         res.end(JSON.stringify({ memory: "Prefers concise updates." }));
         return;
       }
-      if (req.method === "PUT" && req.url === "/internal/bots/bot-1/memory") {
+      if (req.method === "PUT" && req.url === "/internal/memory") {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: "bot memory exceeds 16384 UTF-8 bytes" }));
         return;
@@ -55,7 +55,6 @@ test("spawned proxy serves MCP over clean newline JSON-RPC and encodes HTTP fail
       ...process.env,
       LOCALFLEET_INTERNAL_BASE_URL: `http://127.0.0.1:${address.port}`,
       LOCALFLEET_INTERNAL_TOKEN: "scoped-token",
-      LOCALFLEET_BOT_ID: "bot-1",
     },
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -105,13 +104,13 @@ test("spawned proxy serves MCP over clean newline JSON-RPC and encodes HTTP fail
   expect(requests).toEqual([
     {
       method: "GET",
-      url: "/internal/bots/bot-1/memory",
+      url: "/internal/memory",
       authorization: "Bearer scoped-token",
       body: undefined,
     },
     {
       method: "PUT",
-      url: "/internal/bots/bot-1/memory",
+      url: "/internal/memory",
       authorization: "Bearer scoped-token",
       body: { text: "x".repeat(17_000) },
     },

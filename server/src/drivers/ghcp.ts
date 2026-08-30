@@ -10,9 +10,9 @@
 // flag can be built from that turn's integrations. One process per instance;
 // sessions are cached per threadId via `session/new`.
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   newEventId,
   newId,
@@ -268,8 +268,10 @@ function writeAdditionalMcpConfig(turn: SendTurnInput): string | null {
   }
   if (Object.keys(servers).length === 0) return null;
   const dir = mkdtempSync(join(tmpdir(), "ghcp-mcp-"));
+  if (process.platform !== "win32") chmodSync(dir, 0o700);
   const path = join(dir, "mcp.json");
-  writeFileSync(path, JSON.stringify({ mcpServers: servers }), "utf8");
+  writeFileSync(path, JSON.stringify({ mcpServers: servers }), { encoding: "utf8", mode: 0o600 });
+  if (process.platform !== "win32") chmodSync(path, 0o600);
   return path;
 }
 
@@ -325,6 +327,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
     let client: AcpClient | null = null;
     let clientReady: Promise<AcpClient> | null = null;
     let spawnedHash: string | null = null;
+    let activeMcpConfigPath: string | null = null;
 
     const emit = (event: RuntimeEvent): void => {
       for (const listener of [...listeners]) listener(event);
@@ -405,6 +408,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       }
       clientReady = (async () => {
         const mcpConfigPath = writeAdditionalMcpConfig(turn);
+        activeMcpConfigPath = mcpConfigPath;
         const { cmd, args } = acpInvocation(config, turn, mcpConfigPath);
         const c = spawnAcp(cmd, args, {
           cwd: turn.cwd ?? homedir(),
@@ -532,6 +536,10 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       client = null;
       clientReady = null;
       spawnedHash = null;
+      if (activeMcpConfigPath) {
+        rmSync(dirname(activeMcpConfigPath), { recursive: true, force: true });
+        activeMcpConfigPath = null;
+      }
       // Cached sessions belong to the child we just killed; a later turn must
       // issue a fresh `session/new` instead of reusing a dead session id.
       threadSessions.clear();

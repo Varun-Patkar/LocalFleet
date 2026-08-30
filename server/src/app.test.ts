@@ -10,6 +10,7 @@ import { ghcpDriver } from "./drivers/ghcp.ts";
 import { lmstudioDriver } from "./drivers/lmstudio.ts";
 import { ContainerManager } from "./container/manager.ts";
 import { setControl } from "./container/control.ts";
+import { BotCapabilityAuthority } from "./bot-capabilities.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,7 +58,7 @@ function freshAppWithoutFake() {
   return { dir, bus, registry, store, config, app };
 }
 
-function freshInternalApp(token = "test-internal-token") {
+function freshInternalApp() {
   const dir = mkdtempSync(join(tmpdir(), "lf-"));
   tempDirs.push(dir);
   const bus = new EventBus();
@@ -65,8 +66,9 @@ function freshInternalApp(token = "test-internal-token") {
   registry.register(fakeDriver);
   const store = openStore(dir);
   const config = openConfigStore(dir);
+  const capabilities = new BotCapabilityAuthority();
   const internalTools = {
-    token,
+    capabilities,
     baseUrl: "http://127.0.0.1:8799",
     command: process.execPath,
     args: ["D:/absolute/internal-tools-mcp.mjs"],
@@ -76,10 +78,10 @@ function freshInternalApp(token = "test-internal-token") {
     await app.close();
     store.close();
   });
-  return { dir, bus, registry, store, config, app, internalTools };
+  return { dir, bus, registry, store, config, app, internalTools, capabilities };
 }
 
-function internalHeaders(token = "test-internal-token") {
+function internalHeaders(token: string) {
   return { authorization: `Bearer ${token}` };
 }
 
@@ -388,7 +390,7 @@ test.each([
   const instance = await registry.ensureInstance(engine, bot.id);
   const sendTurn = vi.spyOn(instance.adapter, "sendTurn").mockResolvedValue({ turnId: "turn-1" });
   const internalTools = {
-    token: "high-entropy-secret",
+    capabilities: new BotCapabilityAuthority(),
     baseUrl: "http://127.0.0.1:8799",
     command: process.execPath,
     args: ["D:/absolute/internal-tools-mcp.mjs"],
@@ -403,15 +405,14 @@ test.each([
       args: ["D:/absolute/internal-tools-mcp.mjs"],
       env: {
         LOCALFLEET_INTERNAL_BASE_URL: "http://127.0.0.1:8799",
-        LOCALFLEET_INTERNAL_TOKEN: "high-entropy-secret",
-        LOCALFLEET_BOT_ID: bot.id,
+        LOCALFLEET_INTERNAL_TOKEN: expect.any(String),
       },
     });
     expect(turn.system).toContain("curate your private memory directly");
     expect(turn.system).toContain("list routines and propose routine changes");
     expect(turn.system).toContain("Routine changes require user approval");
     expect(turn.system).toContain("never claim they are scheduled until approved");
-    expect(turn.system).not.toContain("high-entropy-secret");
+    expect(turn.integrations?.agents?.env.LOCALFLEET_INTERNAL_TOKEN).not.toBe("");
   } else {
     expect(turn.integrations).toBeUndefined();
     expect(turn.system).not.toContain("curate your private memory directly");
@@ -597,49 +598,62 @@ test("duplicate rejects a stored bot whose engine is no longer registered", asyn
   expect(store.listBots()).toEqual([source]);
 });
 
-test("internal endpoints are absent without config and hide bad or missing tokens", async () => {
+test("internal endpoints are absent without config and hide bad or missing capabilities", async () => {
   const { app: disabled } = freshApp();
   const disabledResponse = await disabled.inject({ method: "GET", url: "/internal/bots/nope/memory" });
   expect(disabledResponse.statusCode).toBe(404);
 
-  const { app, store } = freshInternalApp("correct-secret-token");
+  const { app, store, capabilities } = freshInternalApp();
   const bot = store.createBot({ name: "Private", engine: "fake" });
   store.setBotMemory(bot.id, "private fact");
+  const token = capabilities.mint(bot.id);
 
   for (const authorization of [undefined, "Bearer wrong-token"]) {
     const response = await app.inject({
       method: "GET",
-      url: `/internal/bots/${bot.id}/memory`,
+      url: "/internal/memory",
       headers: authorization ? { authorization } : {},
     });
     expect(response.statusCode).toBe(404);
     expect(response.json()).toEqual({ error: "not found" });
     expect(response.body).not.toContain("private fact");
-    expect(response.body).not.toContain("correct-secret-token");
+    expect(response.body).not.toContain(token);
   }
 });
 
-test("internal memory is private per bot and preserves the Store UTF-8 bound", async () => {
-  const { app, store } = freshInternalApp();
+test("internal memory derives bot scope only from the capability and preserves the Store UTF-8 bound", async () => {
+  const { app, store, capabilities } = freshInternalApp();
   const first = store.createBot({ name: "First", engine: "fake" });
   const second = store.createBot({ name: "Second", engine: "fake" });
   store.setBotMemory(second.id, "second-only");
+  const firstToken = capabilities.mint(first.id);
+  const secondToken = capabilities.mint(second.id);
+
+  const crossRead = await app.inject({
+    method: "GET",
+    url: "/internal/memory",
+    headers: internalHeaders(firstToken),
+  });
+  expect(crossRead.json()).toEqual({ memory: "" });
 
   const update = await app.inject({
     method: "PUT",
-    url: `/internal/bots/${first.id}/memory`,
-    headers: internalHeaders(),
-    payload: { text: "first-only" },
+    url: "/internal/memory",
+    headers: internalHeaders(firstToken),
+    payload: { text: "first-only", botId: second.id },
   });
   expect(update.statusCode).toBe(200);
   expect(update.json()).toEqual({ memory: "first-only" });
   expect(store.botMemory(first.id)).toBe("first-only");
   expect(store.botMemory(second.id)).toBe("second-only");
 
+  const secondRead = await app.inject({ method: "GET", url: "/internal/memory", headers: internalHeaders(secondToken) });
+  expect(secondRead.json()).toEqual({ memory: "second-only" });
+
   const overflow = await app.inject({
     method: "PUT",
-    url: `/internal/bots/${first.id}/memory`,
-    headers: internalHeaders(),
+    url: "/internal/memory",
+    headers: internalHeaders(firstToken),
     payload: { text: "é".repeat(8 * 1024 + 1) },
   });
   expect(overflow.statusCode).toBe(400);
@@ -647,26 +661,28 @@ test("internal memory is private per bot and preserves the Store UTF-8 bound", a
   expect(store.botMemory(first.id)).toBe("first-only");
 });
 
-test("internal routines and proposals are scoped to the token bot and validated server-side", async () => {
-  const { app, store } = freshInternalApp();
+test("internal routine list and proposal actions derive scope only from distinct bot capabilities", async () => {
+  const { app, store, capabilities } = freshInternalApp();
   const first = store.createBot({ name: "First", engine: "fake" });
   const second = store.createBot({ name: "Second", engine: "fake" });
   const firstRoutine = store.createRoutine({ botId: first.id, prompt: "First task", intervalMs: 60_000 });
   store.createRoutine({ botId: second.id, prompt: "Second secret", intervalMs: 120_000 });
+  const firstToken = capabilities.mint(first.id);
+  const secondToken = capabilities.mint(second.id);
 
   const listed = await app.inject({
     method: "GET",
-    url: `/internal/bots/${first.id}/routines`,
-    headers: internalHeaders(),
+    url: "/internal/routines",
+    headers: internalHeaders(firstToken),
   });
   expect(listed.json()).toEqual([firstRoutine]);
   expect(listed.body).not.toContain("Second secret");
 
   const crossBot = await app.inject({
     method: "POST",
-    url: `/internal/bots/${second.id}/routine-proposals`,
-    headers: internalHeaders(),
-    payload: { operation: "delete", targetRoutineId: firstRoutine.id },
+    url: "/internal/routine-proposals",
+    headers: internalHeaders(secondToken),
+    payload: { operation: "delete", targetRoutineId: firstRoutine.id, botId: first.id },
   });
   expect(crossBot.statusCode).toBe(404);
   expect(store.listRoutineProposals(second.id)).toEqual([]);
@@ -680,8 +696,8 @@ test("internal routines and proposals are scoped to the token bot and validated 
   for (const payload of invalidCases) {
     const response = await app.inject({
       method: "POST",
-      url: `/internal/bots/${first.id}/routine-proposals`,
-      headers: internalHeaders(),
+      url: "/internal/routine-proposals",
+      headers: internalHeaders(firstToken),
       payload,
     });
     expect(response.statusCode).toBe(400);
@@ -689,13 +705,14 @@ test("internal routines and proposals are scoped to the token bot and validated 
 });
 
 test("internal proposal persists and emits a canonical event without changing routines", async () => {
-  const { app, store } = freshInternalApp();
+  const { app, store, capabilities } = freshInternalApp();
   const bot = store.createBot({ name: "Planner", engine: "fake" });
+  const token = capabilities.mint(bot.id);
 
   const response = await app.inject({
     method: "POST",
-    url: `/internal/bots/${bot.id}/routine-proposals`,
-    headers: internalHeaders(),
+    url: "/internal/routine-proposals",
+    headers: internalHeaders(token),
     payload: {
       operation: "create",
       prompt: "Review alerts",

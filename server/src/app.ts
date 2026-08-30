@@ -1,6 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,9 +17,10 @@ import { getControl, setControl, type ControlDriver } from "./container/control.
 import { computerIntegration } from "./container/computer-mcp.ts";
 import { composeBotIdentity } from "./bot-identity.ts";
 import { duplicateBotName, normalizeBotName } from "./bot-name.ts";
+import type { BotCapabilityAuthority } from "./bot-capabilities.ts";
 
 export interface InternalToolsConfig {
-  token: string;
+  capabilities: BotCapabilityAuthority;
   baseUrl: string;
   command: string;
   args: string[];
@@ -52,11 +52,8 @@ const MAX_ROUTINE_PROMPT_BYTES = 20_000;
 const MAX_ROUTINE_REASON_BYTES = 2_000;
 const MAX_INTERVAL_MINUTES = 525_600;
 
-function constantTimeTokenMatches(expected: string, authorization: string | undefined): boolean {
-  const supplied = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
-  const expectedHash = createHash("sha256").update(expected).digest();
-  const suppliedHash = createHash("sha256").update(supplied).digest();
-  return timingSafeEqual(expectedHash, suppliedHash);
+function bearerToken(authorization: string | undefined): string | undefined {
+  return authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
 }
 
 function boundedString(value: unknown, label: string, maxBytes: number, required: boolean): string | undefined {
@@ -223,6 +220,7 @@ export async function runTurn(
     && instance.adapter.capabilities.localComputerMcp === true;
   const withAgentTools = internalTools !== undefined
     && instance.adapter.capabilities.agentsMcp === true;
+  const capability = withAgentTools ? internalTools.capabilities.mint(botId) : undefined;
   const integrations = withComputer || withAgentTools
     ? {
         ...(withComputer ? { localComputer: computerIntegration(info) } : {}),
@@ -232,8 +230,7 @@ export async function runTurn(
             args: internalTools.args,
             env: {
               LOCALFLEET_INTERNAL_BASE_URL: internalTools.baseUrl,
-              LOCALFLEET_INTERNAL_TOKEN: internalTools.token,
-              LOCALFLEET_BOT_ID: botId,
+              LOCALFLEET_INTERNAL_TOKEN: capability!,
             },
           },
         } : {}),
@@ -272,7 +269,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify();
 
   // Persist every runtime event to its thread transcript exactly once.
-  bus.subscribe((e) => store.appendEvent(e.threadId, e));
+  bus.subscribe((e) => {
+    store.appendEvent(e.threadId, e);
+    if (e.type === "turn.completed" || e.type === "runtime.error") {
+      internalTools?.capabilities.revokeBot(e.threadId);
+    }
+  });
+  app.addHook("onClose", async () => internalTools?.capabilities.revokeAll());
 
   // Serve the built supervisor web bundle at / when it has been produced.
   const webDist = resolve(deps.webDist ?? resolve(process.cwd(), "supervisor/web-dist"));
@@ -285,40 +288,46 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   if (internalTools) {
     app.addHook("preHandler", async (req, reply) => {
       if (!req.url.startsWith("/internal/")) return;
-      if (!constantTimeTokenMatches(internalTools.token, req.headers.authorization)) {
+      if (!internalTools.capabilities.authorize(bearerToken(req.headers.authorization))) {
         return reply.code(404).send({ error: "not found" });
       }
     });
 
-    app.get<{ Params: { botId: string } }>("/internal/bots/:botId/memory", async (req, reply) => {
-      if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "not found" });
-      return { memory: store.botMemory(req.params.botId) };
+    const authorizedBotId = (authorization: string | undefined): string =>
+      internalTools.capabilities.authorize(bearerToken(authorization))!.botId;
+
+    app.get("/internal/memory", async (req, reply) => {
+      const botId = authorizedBotId(req.headers.authorization);
+      if (!store.getBot(botId)) return reply.code(404).send({ error: "not found" });
+      return { memory: store.botMemory(botId) };
     });
 
-    app.put<{ Params: { botId: string }; Body: unknown }>(
-      "/internal/bots/:botId/memory",
+    app.put<{ Body: unknown }>(
+      "/internal/memory",
       async (req, reply) => {
-        if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "not found" });
+        const botId = authorizedBotId(req.headers.authorization);
+        if (!store.getBot(botId)) return reply.code(404).send({ error: "not found" });
         if (!isRecord(req.body) || typeof req.body.text !== "string") {
           return reply.code(400).send({ error: "text must be a string" });
         }
         try {
-          return { memory: store.setBotMemory(req.params.botId, req.body.text) };
+          return { memory: store.setBotMemory(botId, req.body.text) };
         } catch (error) {
           return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
         }
       },
     );
 
-    app.get<{ Params: { botId: string } }>("/internal/bots/:botId/routines", async (req, reply) => {
-      if (!store.getBot(req.params.botId)) return reply.code(404).send({ error: "not found" });
-      return store.listRoutines(req.params.botId);
+    app.get("/internal/routines", async (req, reply) => {
+      const botId = authorizedBotId(req.headers.authorization);
+      if (!store.getBot(botId)) return reply.code(404).send({ error: "not found" });
+      return store.listRoutines(botId);
     });
 
-    app.post<{ Params: { botId: string }; Body: unknown }>(
-      "/internal/bots/:botId/routine-proposals",
+    app.post<{ Body: unknown }>(
+      "/internal/routine-proposals",
       async (req, reply) => {
-        const { botId } = req.params;
+        const botId = authorizedBotId(req.headers.authorization);
         const bot = store.getBot(botId);
         if (!bot) return reply.code(404).send({ error: "not found" });
         try {
