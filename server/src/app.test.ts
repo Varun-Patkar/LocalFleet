@@ -289,6 +289,31 @@ test.each([
   expect(store.listBots()).toEqual([]);
 });
 
+test("a synchronously failed turn start revokes its freshly minted bot capability", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lf-capability-error-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus);
+  registry.register(ghcpDriver);
+  const store = openStore(dir);
+  cleanups.push(async () => { await registry.disposeAll(); store.close(); });
+  const bot = store.createBot({ name: "Planner", engine: "ghcp" });
+  const instance = await registry.ensureInstance("ghcp", bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn").mockRejectedValue(new Error("start failed"));
+  const capabilities = new BotCapabilityAuthority();
+  const internalTools = {
+    capabilities,
+    baseUrl: "http://127.0.0.1:8799",
+    command: process.execPath,
+    args: ["D:/absolute/internal-tools-mcp.mjs"],
+  };
+
+  await expect(runTurn({ store, registry, bus, internalTools }, bot.id, "plan it")).rejects.toThrow("start failed");
+  const token = sendTurn.mock.calls[0][0].integrations?.agents?.env.LOCALFLEET_INTERNAL_TOKEN;
+  expect(token).toBeTruthy();
+  expect(capabilities.authorize(token)).toBeUndefined();
+});
+
 test("bot patch rejects an invalid explicit name without mutating the bot", async () => {
   const { app, store } = freshApp();
   const bot = store.createBot({ name: "Safe", engine: "fake" });

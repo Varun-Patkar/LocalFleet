@@ -262,21 +262,26 @@ export async function runTurn(
     text,
   };
   bus.emit(userEvent);
-  const result = await instance.adapter.sendTurn({
-    threadId: botId,
-    text,
-    system: composeBotIdentity({
-      displayName: bot.name,
-      memory: store.botMemory(botId),
-      capabilities: {
-        localComputer: integrations?.localComputer !== undefined,
-        routines: integrations?.agents !== undefined,
-      },
-    }),
-    model: bot.model,
-    ...(integrations ? { integrations } : {}),
-  });
-  return { turnId: result.turnId };
+  try {
+    const result = await instance.adapter.sendTurn({
+      threadId: botId,
+      text,
+      system: composeBotIdentity({
+        displayName: bot.name,
+        memory: store.botMemory(botId),
+        capabilities: {
+          localComputer: integrations?.localComputer !== undefined,
+          routines: integrations?.agents !== undefined,
+        },
+      }),
+      model: bot.model,
+      ...(integrations ? { integrations } : {}),
+    });
+    return { turnId: result.turnId };
+  } catch (error) {
+    if (capability) internalTools?.capabilities.revokeBot(botId);
+    throw error;
+  }
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
