@@ -38,6 +38,35 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
   }));
 }
 
+let sessionToken: Promise<string> | null = null;
+
+async function getSessionToken(): Promise<string> {
+  sessionToken ??= json<{ csrfToken: string }>(await fetch("/session", { credentials: "same-origin" }))
+    .then((session) => session.csrfToken)
+    .catch((error) => {
+      sessionToken = null;
+      throw error;
+    });
+  return sessionToken;
+}
+
+async function humanRequest<T>(url: string, method: string, body?: unknown): Promise<T> {
+  const csrfToken = await getSessionToken();
+  return json<T>(await fetch(url, {
+    method,
+    credentials: "same-origin",
+    headers: {
+      "X-LocalFleet-CSRF": csrfToken,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+}
+
+export function resetSessionForTests(): void {
+  sessionToken = null;
+}
+
 async function requestBot(url: string, method = "GET", body?: unknown): Promise<Bot> {
   return request<Bot>(url, method, body);
 }
@@ -128,19 +157,11 @@ export async function createRoutine(
   botId: string,
   input: { prompt: string; intervalMs: number },
 ): Promise<Routine> {
-  return json<Routine>(
-    await fetch(`/bots/${encodeURIComponent(botId)}/routines`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-  );
+  return humanRequest<Routine>(`/bots/${encodeURIComponent(botId)}/routines`, "POST", input);
 }
 
 export async function deleteRoutine(id: string): Promise<{ ok: boolean }> {
-  return json<{ ok: boolean }>(
-    await fetch(`/routines/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  );
+  return humanRequest<{ ok: boolean }>(`/routines/${encodeURIComponent(id)}`, "DELETE");
 }
 
 export async function decideRoutineProposal(
@@ -148,11 +169,13 @@ export async function decideRoutineProposal(
   proposalId: string,
   decision: "approve" | "reject",
 ): Promise<{ proposal: RoutineProposalEventDetails; replayed: boolean }> {
+  const csrfToken = await getSessionToken();
   const response = await fetch(
     `/bots/${encodeURIComponent(botId)}/routine-proposals/${encodeURIComponent(proposalId)}/decision`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-LocalFleet-CSRF": csrfToken },
       body: JSON.stringify({ decision }),
     },
   );

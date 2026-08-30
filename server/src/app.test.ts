@@ -85,6 +85,19 @@ function internalHeaders(token: string) {
   return { authorization: `Bearer ${token}` };
 }
 
+async function uiHeaders(app: ReturnType<typeof buildApp>) {
+  const session = await app.inject({ method: "GET", url: "/session" });
+  expect(session.statusCode).toBe(200);
+  const cookie = session.headers["set-cookie"];
+  expect(cookie).toContain("HttpOnly");
+  expect(cookie).toContain("SameSite=Strict");
+  return {
+    cookie: String(cookie).split(";")[0],
+    "x-localfleet-csrf": session.json().csrfToken as string,
+    origin: "http://localhost:80",
+  };
+}
+
 test("create bot then run a turn emits and persists the user message first", async () => {
   const { bus, store, app } = freshApp();
   const live: RuntimeEvent[] = [];
@@ -740,6 +753,7 @@ test("internal proposal persists and emits a canonical event without changing ro
 
 test("user decisions enforce ownership, resolve once, and emit only after an atomic decision", async () => {
   const { app, store } = freshInternalApp();
+  const headers = await uiHeaders(app);
   const owner = store.createBot({ name: "Owner", engine: "fake" });
   const other = store.createBot({ name: "Other", engine: "fake" });
   const proposal = store.createRoutineProposal({
@@ -752,6 +766,7 @@ test("user decisions enforce ownership, resolve once, and emit only after an ato
   const invalid = await app.inject({
     method: "POST",
     url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    headers,
     payload: { decision: "later" },
   });
   expect(invalid.statusCode).toBe(400);
@@ -759,6 +774,7 @@ test("user decisions enforce ownership, resolve once, and emit only after an ato
   const crossBot = await app.inject({
     method: "POST",
     url: `/bots/${other.id}/routine-proposals/${proposal.id}/decision`,
+    headers,
     payload: { decision: "approve" },
   });
   expect(crossBot.statusCode).toBe(404);
@@ -766,6 +782,7 @@ test("user decisions enforce ownership, resolve once, and emit only after an ato
   const approved = await app.inject({
     method: "POST",
     url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    headers,
     payload: { decision: "approve" },
   });
   expect(approved.statusCode).toBe(200);
@@ -775,6 +792,7 @@ test("user decisions enforce ownership, resolve once, and emit only after an ato
   const replay = await app.inject({
     method: "POST",
     url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    headers,
     payload: { decision: "approve" },
   });
   expect(replay.statusCode).toBe(200);
@@ -784,9 +802,55 @@ test("user decisions enforce ownership, resolve once, and emit only after an ato
   const conflict = await app.inject({
     method: "POST",
     url: `/bots/${owner.id}/routine-proposals/${proposal.id}/decision`,
+    headers,
     payload: { decision: "reject" },
   });
   expect(conflict.statusCode).toBe(409);
   expect(store.readThread(owner.id).filter((event) => event.type === "routine.proposal.resolved"))
     .toHaveLength(1);
+});
+
+test("routine mutations and proposal decisions require renderer authority, not an agent capability", async () => {
+  const { app, store, capabilities } = freshInternalApp();
+  const bot = store.createBot({ name: "Planner", engine: "fake" });
+  const routine = store.createRoutine({ botId: bot.id, prompt: "Existing", intervalMs: 60_000 });
+  const proposal = store.createRoutineProposal({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Proposed",
+    intervalMs: 120_000,
+  });
+  const agentToken = capabilities.mint(bot.id);
+
+  for (const request of [
+    { method: "POST", url: `/bots/${bot.id}/routines`, payload: { prompt: "Bypass", intervalMs: 1 } },
+    { method: "DELETE", url: `/routines/${routine.id}` },
+    { method: "POST", url: `/bots/${bot.id}/routine-proposals/${proposal.id}/decision`, payload: { decision: "approve" } },
+  ] as const) {
+    const unauthenticated = await app.inject(request);
+    expect(unauthenticated.statusCode).toBe(403);
+    const agentOnly = await app.inject({ ...request, headers: internalHeaders(agentToken) });
+    expect(agentOnly.statusCode).toBe(403);
+  }
+  expect(store.listRoutines(bot.id)).toEqual([routine]);
+  expect(store.getRoutineProposal(proposal.id)?.status).toBe("pending");
+
+  const headers = await uiHeaders(app);
+  const created = await app.inject({
+    method: "POST",
+    url: `/bots/${bot.id}/routines`,
+    headers,
+    payload: { prompt: "Human", intervalMs: 180_000 },
+  });
+  expect(created.statusCode).toBe(200);
+  const deleted = await app.inject({ method: "DELETE", url: `/routines/${routine.id}`, headers });
+  expect(deleted.statusCode).toBe(200);
+  const decided = await app.inject({
+    method: "POST",
+    url: `/bots/${bot.id}/routine-proposals/${proposal.id}/decision`,
+    headers,
+    payload: { decision: "reject" },
+  });
+  expect(decided.statusCode).toBe(200);
+  expect(decided.json().proposal.status).toBe("rejected");
 });

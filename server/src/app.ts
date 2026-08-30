@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,6 +55,20 @@ const MAX_INTERVAL_MINUTES = 525_600;
 
 function bearerToken(authorization: string | undefined): string | undefined {
   return authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
+}
+
+function secretMatches(expected: string, supplied: string | undefined): boolean {
+  const expectedHash = createHash("sha256").update(expected).digest();
+  const suppliedHash = createHash("sha256").update(supplied ?? "").digest();
+  return timingSafeEqual(expectedHash, suppliedHash);
+}
+
+function cookieValue(cookieHeader: string | undefined, name: string): string | undefined {
+  for (const pair of cookieHeader?.split(";") ?? []) {
+    const [key, ...value] = pair.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return undefined;
 }
 
 function boundedString(value: unknown, label: string, maxBytes: number, required: boolean): string | undefined {
@@ -267,6 +282,20 @@ export async function runTurn(
 export function buildApp(deps: AppDeps): FastifyInstance {
   const { store, registry, bus, config, containers, internalTools } = deps;
   const app = Fastify();
+  const uiToken = randomBytes(32).toString("base64url");
+  const requireUiAuthority = async (req: { headers: Record<string, string | string[] | undefined> }, reply: any) => {
+    const header = typeof req.headers["x-localfleet-csrf"] === "string" ? req.headers["x-localfleet-csrf"] : undefined;
+    const cookie = cookieValue(typeof req.headers.cookie === "string" ? req.headers.cookie : undefined, "localfleet_session");
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    const host = typeof req.headers.host === "string" ? req.headers.host : undefined;
+    if (
+      !secretMatches(uiToken, header)
+      || !secretMatches(uiToken, cookie)
+      || (origin !== undefined && origin !== `http://${host}` && origin !== `https://${host}`)
+    ) {
+      return reply.code(403).send({ error: "renderer authority required" });
+    }
+  };
 
   // Persist every runtime event to its thread transcript exactly once.
   bus.subscribe((e) => {
@@ -284,6 +313,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   }
 
   app.get("/health", async () => ({ ok: true }));
+
+  app.get("/session", async (_req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    reply.header("Set-Cookie", `localfleet_session=${uiToken}; Path=/; HttpOnly; SameSite=Strict`);
+    return { csrfToken: uiToken };
+  });
 
   if (internalTools) {
     app.addHook("preHandler", async (req, reply) => {
@@ -490,7 +525,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.post<{
     Params: { botId: string; proposalId: string };
     Body: unknown;
-  }>("/bots/:botId/routine-proposals/:proposalId/decision", async (req, reply) => {
+  }>("/bots/:botId/routine-proposals/:proposalId/decision", { preHandler: requireUiAuthority }, async (req, reply) => {
     const { botId, proposalId } = req.params;
     const bot = store.getBot(botId);
     if (!bot) return reply.code(404).send({ error: "bot not found" });
@@ -579,6 +614,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.post<{ Params: { botId: string }; Body: { prompt: string; intervalMs: number } }>(
     "/bots/:botId/routines",
+    { preHandler: requireUiAuthority },
     async (req) =>
       store.createRoutine({
         botId: req.params.botId,
@@ -587,7 +623,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       }),
   );
 
-  app.delete<{ Params: { id: string } }>("/routines/:id", async (req) => {
+  app.delete<{ Params: { id: string } }>("/routines/:id", { preHandler: requireUiAuthority }, async (req) => {
     store.deleteRoutine(req.params.id);
     return { ok: true };
   });
