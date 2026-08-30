@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CalendarClock, Check, X } from "lucide-react";
 import type { RoutineProposalEventDetails } from "@localfleet/shared";
+import { hasDesktopRoutineAuthority } from "../api.ts";
 
 export interface RoutineProposalCardProps {
   proposal: RoutineProposalEventDetails;
@@ -26,6 +27,7 @@ export function formatRoutineInterval(intervalMs: number | undefined): string | 
 }
 
 export function RoutineProposalCard({ proposal, onDecide }: RoutineProposalCardProps) {
+  const desktopAuthority = hasDesktopRoutineAuthority();
   const [pending, setPending] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [current, setCurrent] = useState(proposal);
@@ -71,15 +73,18 @@ export function RoutineProposalCard({ proposal, onDecide }: RoutineProposalCardP
       )}
       {current.status === "pending" && (
         <div className="routine-proposal__actions" aria-busy={pending !== null}>
-          <button type="button" className="proposal-button proposal-button--approve" disabled={pending !== null} onClick={() => void decide("approve")}>
+          <button type="button" className="proposal-button proposal-button--approve" disabled={!desktopAuthority || pending !== null} onClick={() => void decide("approve")}>
             <Check size={15} aria-hidden="true" />
             {pending === "approve" ? "Approving…" : "Approve"}
           </button>
-          <button type="button" className="proposal-button proposal-button--reject" disabled={pending !== null} onClick={() => void decide("reject")}>
+          <button type="button" className="proposal-button proposal-button--reject" disabled={!desktopAuthority || pending !== null} onClick={() => void decide("reject")}>
             <X size={15} aria-hidden="true" />
             {pending === "reject" ? "Rejecting…" : "Reject"}
           </button>
         </div>
+      )}
+      {current.status === "pending" && !desktopAuthority && (
+        <p className="routine-proposal__desktop-only" role="status">Available in the LocalFleet desktop app</p>
       )}
       {error && <p className="routine-proposal__error" role="alert">{error}</p>}
       {liveMessage && <p className="visually-hidden" role="status" aria-live="polite">{liveMessage}</p>}

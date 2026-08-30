@@ -10,6 +10,12 @@ import { ContainerManager, dockerRunner } from "./container/manager.ts";
 import { Scheduler } from "./routines/scheduler.ts";
 import { DATA_DIR, HARNESS_PORT } from "./config.ts";
 import { BotCapabilityAuthority } from "./bot-capabilities.ts";
+import { randomBytes } from "node:crypto";
+
+// The supervisor supplies this only to the harness process. Delete it before
+// any provider or MCP subprocess can inherit the desktop authority bearer.
+const uiBearer = process.env.LOCALFLEET_UI_BEARER ?? randomBytes(32).toString("base64url");
+delete process.env.LOCALFLEET_UI_BEARER;
 
 const store = openStore(DATA_DIR);
 const configStore = openConfigStore(DATA_DIR);
@@ -33,7 +39,7 @@ registry.register(lmstudioDriver); // Task 8
 registry.register(openaiRemoteDriver);
 registry.register(ghcpDriver); // Task 12
 
-const app = buildApp({ store, registry, bus, config: configStore, containers, internalTools });
+const app = buildApp({ store, registry, bus, config: configStore, containers, internalTools, uiBearer });
 
 const scheduler = new Scheduler(store, (botId, text) => {
   void runTurn({ store, registry, bus, containers, internalTools }, botId, text);

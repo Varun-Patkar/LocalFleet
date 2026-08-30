@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   listRoutines: vi.fn(),
   createRoutine: vi.fn(),
   deleteRoutine: vi.fn(),
+  hasDesktopRoutineAuthority: vi.fn(() => true),
 }));
 
 vi.mock("../api.ts", () => api);
@@ -14,6 +15,8 @@ beforeEach(() => {
   api.listRoutines.mockReset();
   api.createRoutine.mockReset();
   api.deleteRoutine.mockReset();
+  api.hasDesktopRoutineAuthority.mockReset();
+  api.hasDesktopRoutineAuthority.mockReturnValue(true);
 });
 
 afterEach(cleanup);
@@ -49,4 +52,15 @@ test("the latest routines refresh failure is surfaced accessibly", async () => {
   render(<Routines botId="b1" refreshKey={0} />);
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh routines");
+});
+
+test("plain-browser mode disables routine mutations and explains the desktop requirement accessibly", async () => {
+  api.hasDesktopRoutineAuthority.mockReturnValue(false);
+  api.listRoutines.mockResolvedValue([oldRoutine]);
+  render(<Routines botId="b1" />);
+
+  expect(await screen.findByText(/Old snapshot/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add routine" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Delete routine" })).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("Available in the LocalFleet desktop app");
 });

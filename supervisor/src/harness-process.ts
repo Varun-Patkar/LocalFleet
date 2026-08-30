@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 // Repo root relative to this module (supervisor/src in dev, supervisor/dist when bundled).
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
+export function harnessEnvironment(base: NodeJS.ProcessEnv, uiBearer: string): NodeJS.ProcessEnv {
+  return { ...base, LOCALFLEET_UI_BEARER: uiBearer };
+}
+
 // Polls GET http://127.0.0.1:${port}/health until it returns {ok:true} or the
 // timeout elapses. Pure and Electron-free so it is unit-testable under vitest.
 export async function waitForHealth(port: number, timeoutMs: number): Promise<boolean> {
@@ -30,6 +34,7 @@ export class HarnessProcess {
   constructor(
     private readonly port = 8799,
     private readonly startTimeoutMs = 30_000,
+    private readonly uiBearer?: string,
   ) {}
 
   async start(): Promise<{ port: number }> {
@@ -40,7 +45,7 @@ export class HarnessProcess {
       stdio: "inherit",
       cwd: REPO_ROOT,
       shell: process.platform === "win32",
-      env: process.env,
+      env: this.uiBearer === undefined ? process.env : harnessEnvironment(process.env, this.uiBearer),
     });
     const healthy = await waitForHealth(this.port, this.startTimeoutMs);
     if (!healthy) {

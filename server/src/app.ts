@@ -37,6 +37,7 @@ export interface AppDeps {
   containers?: ContainerManager;
   internalTools?: InternalToolsConfig;
   webDist?: string;
+  uiBearer?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -61,14 +62,6 @@ function secretMatches(expected: string, supplied: string | undefined): boolean 
   const expectedHash = createHash("sha256").update(expected).digest();
   const suppliedHash = createHash("sha256").update(supplied ?? "").digest();
   return timingSafeEqual(expectedHash, suppliedHash);
-}
-
-function cookieValue(cookieHeader: string | undefined, name: string): string | undefined {
-  for (const pair of cookieHeader?.split(";") ?? []) {
-    const [key, ...value] = pair.trim().split("=");
-    if (key === name) return value.join("=");
-  }
-  return undefined;
 }
 
 function boundedString(value: unknown, label: string, maxBytes: number, required: boolean): string | undefined {
@@ -287,17 +280,11 @@ export async function runTurn(
 export function buildApp(deps: AppDeps): FastifyInstance {
   const { store, registry, bus, config, containers, internalTools } = deps;
   const app = Fastify();
-  const uiToken = randomBytes(32).toString("base64url");
+  const uiBearer = deps.uiBearer ?? randomBytes(32).toString("base64url");
   const requireUiAuthority = async (req: { headers: Record<string, string | string[] | undefined> }, reply: any) => {
-    const header = typeof req.headers["x-localfleet-csrf"] === "string" ? req.headers["x-localfleet-csrf"] : undefined;
-    const cookie = cookieValue(typeof req.headers.cookie === "string" ? req.headers.cookie : undefined, "localfleet_session");
-    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-    const host = typeof req.headers.host === "string" ? req.headers.host : undefined;
-    if (
-      !secretMatches(uiToken, header)
-      || !secretMatches(uiToken, cookie)
-      || (origin !== undefined && origin !== `http://${host}` && origin !== `https://${host}`)
-    ) {
+    if (!secretMatches(uiBearer, bearerToken(
+      typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+    ))) {
       return reply.code(403).send({ error: "renderer authority required" });
     }
   };
@@ -329,12 +316,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   }
 
   app.get("/health", async () => ({ ok: true }));
-
-  app.get("/session", async (_req, reply) => {
-    reply.header("Cache-Control", "no-store");
-    reply.header("Set-Cookie", `localfleet_session=${uiToken}; Path=/; HttpOnly; SameSite=Strict`);
-    return { csrfToken: uiToken };
-  });
 
   if (internalTools) {
     app.addHook("preHandler", async (req, reply) => {

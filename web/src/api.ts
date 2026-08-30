@@ -38,33 +38,17 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
   }));
 }
 
-let sessionToken: Promise<string> | null = null;
+const DESKTOP_ONLY_MESSAGE = "Available in the LocalFleet desktop app";
 
-async function getSessionToken(): Promise<string> {
-  sessionToken ??= json<{ csrfToken: string }>(await fetch("/session", { credentials: "same-origin" }))
-    .then((session) => session.csrfToken)
-    .catch((error) => {
-      sessionToken = null;
-      throw error;
-    });
-  return sessionToken;
+function desktopRoutineAuthority(): LocalFleetDesktopBridge {
+  if (typeof window === "undefined" || window.localfleetDesktop === undefined) {
+    throw new Error(DESKTOP_ONLY_MESSAGE);
+  }
+  return window.localfleetDesktop;
 }
 
-async function humanRequest<T>(url: string, method: string, body?: unknown): Promise<T> {
-  const csrfToken = await getSessionToken();
-  return json<T>(await fetch(url, {
-    method,
-    credentials: "same-origin",
-    headers: {
-      "X-LocalFleet-CSRF": csrfToken,
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }));
-}
-
-export function resetSessionForTests(): void {
-  sessionToken = null;
+export function hasDesktopRoutineAuthority(): boolean {
+  return typeof window !== "undefined" && window.localfleetDesktop !== undefined;
 }
 
 async function requestBot(url: string, method = "GET", body?: unknown): Promise<Bot> {
@@ -157,11 +141,11 @@ export async function createRoutine(
   botId: string,
   input: { prompt: string; intervalMs: number },
 ): Promise<Routine> {
-  return humanRequest<Routine>(`/bots/${encodeURIComponent(botId)}/routines`, "POST", input);
+  return desktopRoutineAuthority().createRoutine(botId, input);
 }
 
 export async function deleteRoutine(id: string): Promise<{ ok: boolean }> {
-  return humanRequest<{ ok: boolean }>(`/routines/${encodeURIComponent(id)}`, "DELETE");
+  return desktopRoutineAuthority().deleteRoutine(id);
 }
 
 export async function decideRoutineProposal(
@@ -169,28 +153,7 @@ export async function decideRoutineProposal(
   proposalId: string,
   decision: "approve" | "reject",
 ): Promise<{ proposal: RoutineProposalEventDetails; event: RuntimeEvent; replayed: boolean }> {
-  const csrfToken = await getSessionToken();
-  const response = await fetch(
-    `/bots/${encodeURIComponent(botId)}/routine-proposals/${encodeURIComponent(proposalId)}/decision`,
-    {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-LocalFleet-CSRF": csrfToken },
-      body: JSON.stringify({ decision }),
-    },
-  );
-  const payload = await response.json() as {
-    proposal?: RoutineProposalEventDetails;
-    event?: RuntimeEvent;
-    replayed?: boolean;
-    error?: string;
-  };
-  if (!response.ok) throw new Error(payload.error ?? `${response.status} ${response.statusText}`);
-  return {
-    proposal: payload.proposal!,
-    event: payload.event!,
-    replayed: payload.replayed === true,
-  };
+  return desktopRoutineAuthority().decideRoutineProposal(botId, proposalId, decision);
 }
 
 export interface PublicConfig {

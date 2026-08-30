@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { createRoutine, deleteRoutine, listRoutines, type Routine } from "../api.ts";
+import {
+  createRoutine,
+  deleteRoutine,
+  hasDesktopRoutineAuthority,
+  listRoutines,
+  type Routine,
+} from "../api.ts";
 
 export interface RoutinesProps {
   botId: string;
@@ -8,6 +14,7 @@ export interface RoutinesProps {
 }
 
 export function Routines({ botId, refreshKey = 0 }: RoutinesProps) {
+  const desktopAuthority = hasDesktopRoutineAuthority();
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [prompt, setPrompt] = useState("");
   const [intervalMin, setIntervalMin] = useState(60);
@@ -54,7 +61,7 @@ export function Routines({ botId, refreshKey = 0 }: RoutinesProps) {
             <span>
               {r.prompt} · every {Math.round(r.intervalMs / 60_000)}m
             </span>
-            <button type="button" onClick={() => void remove(r.id)} aria-label="Delete routine">
+            <button type="button" disabled={!desktopAuthority} onClick={() => void remove(r.id)} aria-label="Delete routine">
               <Trash2 size={14} aria-hidden="true" />
             </button>
           </li>
@@ -73,11 +80,12 @@ export function Routines({ botId, refreshKey = 0 }: RoutinesProps) {
           onChange={(e) => setIntervalMin(Number(e.target.value))}
         />
         <span>min</span>
-        <button type="button" onClick={() => void add()} aria-label="Add routine">
+        <button type="button" disabled={!desktopAuthority} onClick={() => void add()} aria-label="Add routine">
           <Plus size={16} aria-hidden="true" />
           Add
         </button>
       </div>
+      {!desktopAuthority && <p className="routines-desktop-only" role="status">Available in the LocalFleet desktop app</p>}
     </section>
   );
 }

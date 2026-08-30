@@ -73,29 +73,21 @@ function freshInternalApp() {
     command: process.execPath,
     args: ["D:/absolute/internal-tools-mcp.mjs"],
   };
-  const app = buildApp({ store, registry, bus, config, internalTools });
+  const uiBearer = "test-desktop-ui-bearer-that-is-long-and-secret";
+  const app = buildApp({ store, registry, bus, config, internalTools, uiBearer });
   cleanups.push(async () => {
     await app.close();
     store.close();
   });
-  return { dir, bus, registry, store, config, app, internalTools, capabilities };
+  return { dir, bus, registry, store, config, app, internalTools, capabilities, uiBearer };
 }
 
 function internalHeaders(token: string) {
   return { authorization: `Bearer ${token}` };
 }
 
-async function uiHeaders(app: ReturnType<typeof buildApp>) {
-  const session = await app.inject({ method: "GET", url: "/session" });
-  expect(session.statusCode).toBe(200);
-  const cookie = session.headers["set-cookie"];
-  expect(cookie).toContain("HttpOnly");
-  expect(cookie).toContain("SameSite=Strict");
-  return {
-    cookie: String(cookie).split(";")[0],
-    "x-localfleet-csrf": session.json().csrfToken as string,
-    origin: "http://localhost:80",
-  };
+function uiHeaders(uiBearer: string) {
+  return { authorization: `Bearer ${uiBearer}` };
 }
 
 test("create bot then run a turn emits and persists the user message first", async () => {
@@ -777,8 +769,8 @@ test("internal proposal persists and emits a canonical event without changing ro
 });
 
 test("user decisions enforce ownership, resolve once, and emit only after an atomic decision", async () => {
-  const { app, store } = freshInternalApp();
-  const headers = await uiHeaders(app);
+  const { app, store, uiBearer } = freshInternalApp();
+  const headers = uiHeaders(uiBearer);
   const owner = store.createBot({ name: "Owner", engine: "fake" });
   const other = store.createBot({ name: "Other", engine: "fake" });
   const proposal = store.createRoutineProposal({
@@ -836,7 +828,7 @@ test("user decisions enforce ownership, resolve once, and emit only after an ato
 });
 
 test("routine mutations and proposal decisions require renderer authority, not an agent capability", async () => {
-  const { app, store, capabilities } = freshInternalApp();
+  const { app, store, capabilities, uiBearer } = freshInternalApp();
   const bot = store.createBot({ name: "Planner", engine: "fake" });
   const routine = store.createRoutine({ botId: bot.id, prompt: "Existing", intervalMs: 60_000 });
   const proposal = store.createRoutineProposal({
@@ -860,7 +852,7 @@ test("routine mutations and proposal decisions require renderer authority, not a
   expect(store.listRoutines(bot.id)).toEqual([routine]);
   expect(store.getRoutineProposal(proposal.id)?.status).toBe("pending");
 
-  const headers = await uiHeaders(app);
+  const headers = uiHeaders(uiBearer);
   const created = await app.inject({
     method: "POST",
     url: `/bots/${bot.id}/routines`,
@@ -878,6 +870,17 @@ test("routine mutations and proposal decisions require renderer authority, not a
   });
   expect(decided.statusCode).toBe(200);
   expect(decided.json().proposal.status).toBe("rejected");
+});
+
+test("no HTTP endpoint bootstraps desktop authority or reveals its bearer", async () => {
+  const { app, uiBearer } = freshInternalApp();
+
+  for (const url of ["/session", "/", "/health", "/config", "/bots"]) {
+    const response = await app.inject({ method: "GET", url });
+    expect(response.body).not.toContain(uiBearer);
+    expect(response.headers["set-cookie"]).toBeUndefined();
+  }
+  expect((await app.inject({ method: "GET", url: "/session" })).statusCode).toBe(404);
 });
 
 test("buildApp reconciles a committed pending outbox event without duplicate transcript entries", async () => {

@@ -1,4 +1,5 @@
-import { app, Tray, Menu, shell, BrowserWindow, clipboard } from "electron";
+import { app, Tray, Menu, shell, BrowserWindow, clipboard, ipcMain } from "electron";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -9,6 +10,7 @@ import { runShutdown } from "./shutdown.ts";
 import { APP_URL, classifyNavigationTarget, classifyOpenLinkTarget } from "./url-policy.ts";
 import { createWindowLifecycle, type WindowLifecycle } from "./window-lifecycle.ts";
 import { mainWindowChromeOptions, mainWindowUrl } from "./window-options.ts";
+import { createRoutineHttpRequest, registerRoutineIpc } from "./routine-authority.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -16,7 +18,9 @@ const HARNESS_PORT = 8799;
 const DATA_DIR = process.env.LOCALFLEET_DATA_DIR || resolve(homedir(), ".localfleet");
 const READY_PATH = resolve(DATA_DIR, "supervisor-ready.json");
 
-const harness = new HarnessProcess(HARNESS_PORT);
+const uiBearer = randomBytes(32).toString("base64url");
+const harness = new HarnessProcess(HARNESS_PORT, 30_000, uiBearer);
+registerRoutineIpc(ipcMain, createRoutineHttpRequest(APP_URL, uiBearer), APP_URL);
 let tray: Tray | undefined;
 let mainWindow: BrowserWindow | undefined;
 let lifecycle: WindowLifecycle | undefined;
@@ -163,6 +167,8 @@ function createMainWindow(): BrowserWindow {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      preload: resolve(here, "preload.cjs"),
     },
   });
 

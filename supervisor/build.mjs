@@ -11,3 +11,15 @@ await build({
   target: "node20",
   external: ["electron"],
 });
+
+// A separate sandbox-compatible CommonJS preload keeps the renderer isolated
+// while exposing only the narrow routine-authority bridge.
+await build({
+  entryPoints: ["src/preload.ts"],
+  outfile: "dist/preload.cjs",
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  target: "node20",
+  external: ["electron"],
+});

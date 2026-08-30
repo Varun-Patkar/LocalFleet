@@ -16,10 +16,20 @@ const proposal: RoutineProposalEventDetails = {
 
 afterEach(() => {
   cleanup();
+  delete window.localfleetDesktop;
   vi.restoreAllMocks();
 });
 
+test("plain-browser mode disables proposal decisions and explains the desktop requirement accessibly", () => {
+  render(<RoutineProposalCard proposal={proposal} onDecide={vi.fn()} />);
+
+  expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("Available in the LocalFleet desktop app");
+});
+
 test("shows proposal details and disables both decisions while approval is pending", async () => {
+  window.localfleetDesktop = {} as never;
   let resolveDecision!: (value: RoutineProposalEventDetails) => void;
   const onDecide = vi.fn(() => new Promise<RoutineProposalEventDetails>((resolve) => { resolveDecision = resolve; }));
   render(<RoutineProposalCard proposal={proposal} onDecide={onDecide} />);
@@ -38,6 +48,7 @@ test("shows proposal details and disables both decisions while approval is pendi
 });
 
 test("keeps a pending proposal actionable and shows an inline API error", async () => {
+  window.localfleetDesktop = {} as never;
   const onDecide = vi.fn().mockRejectedValue(new Error("409 proposal already approved"));
   render(<RoutineProposalCard proposal={proposal} onDecide={onDecide} />);
 
@@ -49,6 +60,7 @@ test("keeps a pending proposal actionable and shows an inline API error", async 
 });
 
 test("a successful live decision immediately renders one final status without waiting for SSE", async () => {
+  window.localfleetDesktop = {} as never;
   const resolved = {
     ...proposal,
     status: "approved" as const,
