@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { createRoutine, deleteRoutine, listRoutines, type Routine } from "../api.ts";
 
@@ -11,28 +11,43 @@ export function Routines({ botId, refreshKey = 0 }: RoutinesProps) {
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [prompt, setPrompt] = useState("");
   const [intervalMin, setIntervalMin] = useState(60);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const requestGeneration = useRef(0);
 
-  function refresh(): void {
-    void listRoutines(botId).then(setRoutines);
+  async function refresh(): Promise<void> {
+    const generation = ++requestGeneration.current;
+    try {
+      const next = await listRoutines(botId);
+      if (generation !== requestGeneration.current) return;
+      setRoutines(next);
+      setRefreshError(null);
+    } catch (error) {
+      if (generation !== requestGeneration.current) return;
+      setRefreshError(error instanceof Error ? error.message : String(error));
+    }
   }
 
-  useEffect(refresh, [botId, refreshKey]);
+  useEffect(() => {
+    void refresh();
+    return () => { requestGeneration.current += 1; };
+  }, [botId, refreshKey]);
 
   async function add(): Promise<void> {
     if (!prompt.trim()) return;
     await createRoutine(botId, { prompt, intervalMs: intervalMin * 60_000 });
     setPrompt("");
-    refresh();
+    await refresh();
   }
 
   async function remove(id: string): Promise<void> {
     await deleteRoutine(id);
-    refresh();
+    await refresh();
   }
 
   return (
     <section className="routines">
       <h3>Routines</h3>
+      {refreshError && <p className="routines-error" role="alert">{refreshError}</p>}
       <ul>
         {routines.map((r) => (
           <li key={r.id}>
