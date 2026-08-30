@@ -10,7 +10,6 @@ const bot: Bot = {
   name: "My Bot",
   engine: "lmstudio",
   model: "llama3",
-  system: "You are helpful",
   createdAt: "2026-08-01T00:00:00.000Z",
   pinned: false,
   unread: false,
@@ -59,11 +58,11 @@ test("rename mode does not show model select or system textarea", () => {
   expect(screen.queryByRole("textbox", { name: "System prompt" })).toBeNull();
 });
 
-test("edit mode shows name input, model select, and system textarea", () => {
+test("edit mode shows name and model without a raw system prompt textarea", () => {
   render(<BotEditor bot={bot} engine={engine} mode="edit" onClose={vi.fn()} actions={{ patchBotAction: vi.fn() }} />);
   expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Model" })).toBeInTheDocument();
-  expect(screen.getByRole("textbox", { name: "System prompt" })).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "System prompt" })).not.toBeInTheDocument();
 });
 
 test("model select is populated from engine descriptor options", () => {

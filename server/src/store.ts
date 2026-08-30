@@ -16,7 +16,6 @@ export interface Bot {
   name: string;
   engine: string;
   model?: string;
-  system?: string;
   createdAt: string;
   pinned: boolean;
   unread: boolean;
@@ -24,10 +23,12 @@ export interface Bot {
 }
 
 export interface Store {
-  createBot(input: { name: string; engine: string; model?: string; system?: string }): Bot;
+  createBot(input: { name: string; engine: string; model?: string }): Bot;
   listBots(): Bot[];
   getBot(id: string): Bot | undefined;
   updateBot(id: string, patch: Partial<Omit<Bot, "id" | "createdAt">>): Bot;
+  botMemory(id: string): string;
+  setBotMemory(id: string, text: string): string;
   deleteBot(id: string): boolean;
   appendEvent(threadId: string, event: RuntimeEvent): void;
   readThread(threadId: string): RuntimeEvent[];
@@ -52,7 +53,6 @@ interface BotRow {
   name: string;
   engine: string;
   model: string | null;
-  system: string | null;
   createdAt: string;
   pinned: number;
   unread: number;
@@ -65,12 +65,21 @@ function rowToBot(row: BotRow): Bot {
     name: row.name,
     engine: row.engine,
     model: row.model ?? undefined,
-    system: row.system ?? undefined,
     createdAt: row.createdAt,
     pinned: row.pinned !== 0,
     unread: row.unread !== 0,
     hidden: row.hidden !== 0,
   };
+}
+
+const BOT_MEMORY_MAX_BYTES = 16 * 1024;
+
+function botColumns(): string {
+  return "id, name, engine, model, createdAt, pinned, unread, hidden";
+}
+
+function normalizeBotMemory(text: string): string {
+  return text.trim().length === 0 ? "" : text;
 }
 
 function ensureBotColumn(db: Database.Database, column: "pinned" | "unread" | "hidden") {
@@ -87,6 +96,7 @@ export function openStore(dataDir: string): Store {
   const threadsDir = join(dataDir, "threads");
   mkdirSync(threadsDir, { recursive: true });
   const db = new Database(join(dataDir, "store.sqlite"));
+  db.pragma("foreign_keys = ON");
   db.pragma("journal_mode = WAL");
   db.exec(
     `CREATE TABLE IF NOT EXISTS bots (
@@ -104,6 +114,17 @@ export function openStore(dataDir: string): Store {
   ensureBotColumn(db, "pinned");
   ensureBotColumn(db, "unread");
   ensureBotColumn(db, "hidden");
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS bot_memory (
+      botId TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+      content TEXT NOT NULL
+    )`,
+  );
+  db.exec(
+    `INSERT INTO bot_memory (botId, content)
+     SELECT id, system FROM bots WHERE system IS NOT NULL
+     ON CONFLICT(botId) DO NOTHING`,
+  );
   db.exec(
     `CREATE TABLE IF NOT EXISTS routines (
       id TEXT PRIMARY KEY,
@@ -123,7 +144,6 @@ export function openStore(dataDir: string): Store {
         name: input.name,
         engine: input.engine,
         model: input.model,
-        system: input.system,
         createdAt: new Date().toISOString(),
         pinned: false,
         unread: false,
@@ -137,7 +157,7 @@ export function openStore(dataDir: string): Store {
         name: bot.name,
         engine: bot.engine,
         model: bot.model ?? null,
-        system: bot.system ?? null,
+        system: null,
         createdAt: bot.createdAt,
         pinned: bot.pinned ? 1 : 0,
         unread: bot.unread ? 1 : 0,
@@ -146,11 +166,11 @@ export function openStore(dataDir: string): Store {
       return bot;
     },
     listBots() {
-      const rows = db.prepare(`SELECT * FROM bots ORDER BY createdAt`).all() as BotRow[];
+      const rows = db.prepare(`SELECT ${botColumns()} FROM bots ORDER BY createdAt`).all() as BotRow[];
       return rows.map(rowToBot);
     },
     getBot(id) {
-      const row = db.prepare(`SELECT * FROM bots WHERE id = ?`).get(id) as BotRow | undefined;
+      const row = db.prepare(`SELECT ${botColumns()} FROM bots WHERE id = ?`).get(id) as BotRow | undefined;
       return row ? rowToBot(row) : undefined;
     },
     updateBot(id, patch) {
@@ -162,7 +182,6 @@ export function openStore(dataDir: string): Store {
          SET name = @name,
              engine = @engine,
              model = @model,
-             system = @system,
              pinned = @pinned,
              unread = @unread,
              hidden = @hidden
@@ -172,12 +191,31 @@ export function openStore(dataDir: string): Store {
         name: next.name,
         engine: next.engine,
         model: next.model ?? null,
-        system: next.system ?? null,
         pinned: next.pinned ? 1 : 0,
         unread: next.unread ? 1 : 0,
         hidden: next.hidden ? 1 : 0,
       });
       return next;
+    },
+    botMemory(id) {
+      if (!this.getBot(id)) throw new Error(`bot not found: ${id}`);
+      const row = db.prepare(`SELECT content FROM bot_memory WHERE botId = ?`).get(id) as
+        | { content: string }
+        | undefined;
+      return row?.content ?? "";
+    },
+    setBotMemory(id, text) {
+      if (!this.getBot(id)) throw new Error(`bot not found: ${id}`);
+      const normalized = normalizeBotMemory(text);
+      const size = Buffer.byteLength(normalized, "utf8");
+      if (size > BOT_MEMORY_MAX_BYTES) {
+        throw new Error(`bot memory exceeds ${BOT_MEMORY_MAX_BYTES} UTF-8 bytes`);
+      }
+      db.prepare(
+        `INSERT INTO bot_memory (botId, content) VALUES (?, ?)
+         ON CONFLICT(botId) DO UPDATE SET content = excluded.content`,
+      ).run(id, normalized);
+      return normalized;
     },
     deleteBot(id) {
       return db.prepare(`DELETE FROM bots WHERE id = ?`).run(id).changes > 0;

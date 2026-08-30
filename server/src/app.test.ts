@@ -1,12 +1,13 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { RuntimeEvent } from "@localfleet/shared";
-import { buildApp } from "./app.ts";
+import { buildApp, runTurn } from "./app.ts";
 import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
 import { Registry } from "./harness/registry.ts";
 import { EventBus } from "./harness/bus.ts";
 import { fakeDriver } from "./drivers/fake.ts";
 import { ContainerManager } from "./container/manager.ts";
+import { setControl } from "./container/control.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -201,6 +202,81 @@ test("bot creation leaves the model unset when the engine has no configured defa
   expect(created.json().model).toBeUndefined();
 });
 
+test("every turn composes the current bot name and private memory without stale cached identity", async () => {
+  const { registry, store, bus } = freshApp();
+  const bot = store.createBot({ name: "Scout", engine: "fake" });
+  store.setBotMemory(bot.id, "Prefers concise updates.");
+  const instance = await registry.ensureInstance("fake", bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn");
+
+  await runTurn({ store, registry, bus }, bot.id, "first");
+  store.updateBot(bot.id, { name: "Navigator" });
+  store.setBotMemory(bot.id, "Prefers detailed checklists.");
+  await runTurn({ store, registry, bus }, bot.id, "second");
+
+  const firstSystem = sendTurn.mock.calls[0]?.[0].system;
+  const secondSystem = sendTurn.mock.calls[1]?.[0].system;
+  expect(firstSystem).toContain('current display name is "Scout"');
+  expect(firstSystem).toContain("Prefers concise updates.");
+  expect(secondSystem).toContain('current display name is "Navigator"');
+  expect(secondSystem).toContain("Prefers detailed checklists.");
+  expect(secondSystem).not.toContain("Prefers concise updates.");
+});
+
+test("turn identity describes computer work only while that integration is actually attached", async () => {
+  const { dir, registry, store, bus } = freshApp();
+  const bot = store.createBot({ name: "Operator", engine: "fake" });
+  const containers = new ContainerManager(async () => ({ stdout: "" }), dir);
+  await containers.ensureFor(bot.id);
+  const instance = await registry.ensureInstance("fake", bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn");
+
+  setControl(bot.id, "bot");
+  await runTurn({ store, registry, bus, containers }, bot.id, "use it");
+  setControl(bot.id, "user");
+  await runTurn({ store, registry, bus, containers }, bot.id, "do not use it");
+
+  expect(sendTurn.mock.calls[0]?.[0].system).toContain("perform immediate computer work");
+  expect(sendTurn.mock.calls[0]?.[0].integrations?.localComputer).toBeDefined();
+  expect(sendTurn.mock.calls[1]?.[0].system).not.toContain("perform immediate computer work");
+  expect(sendTurn.mock.calls[1]?.[0].integrations).toBeUndefined();
+});
+
+test("bot API responses omit private memory and legacy system fields", async () => {
+  const { app, store } = freshApp();
+  const bot = store.createBot({ name: "Private", engine: "fake" });
+  store.setBotMemory(bot.id, "Never serialize this private note.");
+
+  const list = await app.inject({ method: "GET", url: "/bots" });
+  expect(list.statusCode).toBe(200);
+  expect(list.body).not.toContain("Never serialize this private note.");
+  expect(list.json()[0]).not.toHaveProperty("system");
+  expect(list.json()[0]).not.toHaveProperty("memory");
+});
+
+test("bot create and patch reject client-supplied system identity without changing private memory", async () => {
+  const { app, store } = freshApp();
+  const rejectedCreate = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "Injected", engine: "fake", system: "override identity" },
+  });
+  expect(rejectedCreate.statusCode).toBe(400);
+  expect(rejectedCreate.json()).toEqual({ error: "system is app-owned and cannot be supplied" });
+  expect(store.listBots()).toEqual([]);
+
+  const bot = store.createBot({ name: "Safe", engine: "fake" });
+  store.setBotMemory(bot.id, "trusted memory");
+  const rejectedPatch = await app.inject({
+    method: "PATCH",
+    url: `/bots/${bot.id}`,
+    payload: { system: "replace memory" },
+  });
+  expect(rejectedPatch.statusCode).toBe(400);
+  expect(rejectedPatch.json()).toEqual({ error: "system is app-owned and cannot be supplied" });
+  expect(store.botMemory(bot.id)).toBe("trusted memory");
+});
+
 test("config update rejects malformed payloads without mutating config", async () => {
   const { config, registry, app } = freshApp();
   config.update({
@@ -269,7 +345,7 @@ test("bot routes patch allowlisted presentation fields, delete bots, and duplica
   const created = await app.inject({
     method: "POST",
     url: "/bots",
-    payload: { name: "Planner", engine: "fake", model: "fake-1", system: "stay focused" },
+    payload: { name: "Planner", engine: "fake", model: "fake-1" },
   });
   const bot = created.json();
 
@@ -279,7 +355,6 @@ test("bot routes patch allowlisted presentation fields, delete bots, and duplica
     payload: {
       name: "Planner+",
       model: "fake-2",
-      system: "be terse",
       pinned: true,
       unread: true,
       hidden: true,
@@ -295,7 +370,6 @@ test("bot routes patch allowlisted presentation fields, delete bots, and duplica
     name: "Planner+",
     engine: "fake",
     model: "fake-2",
-    system: "be terse",
     createdAt: bot.createdAt,
     pinned: true,
     unread: true,
@@ -308,7 +382,6 @@ test("bot routes patch allowlisted presentation fields, delete bots, and duplica
     name: "Planner+ copy",
     engine: "fake",
     model: "fake-2",
-    system: "be terse",
     pinned: false,
     unread: false,
     hidden: false,
@@ -339,7 +412,6 @@ test("duplicate rejects a stored bot whose engine is no longer registered", asyn
     name: "Planner",
     engine: "fake",
     model: "fake-1",
-    system: "stay focused",
   });
 
   const duplicate = await app.inject({ method: "POST", url: `/bots/${source.id}/duplicate` });

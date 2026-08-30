@@ -14,6 +14,7 @@ import type { EventBus } from "./harness/bus.ts";
 import type { ContainerManager } from "./container/manager.ts";
 import { getControl, setControl, type ControlDriver } from "./container/control.ts";
 import { computerIntegration } from "./container/computer-mcp.ts";
+import { composeBotIdentity } from "./bot-identity.ts";
 
 export interface AppDeps {
   store: Store;
@@ -35,7 +36,7 @@ function badRequest(message: string): Error & { statusCode: 400 } {
 }
 
 type BotPatch = Partial<Pick<Store["getBot"] extends (...args: any[]) => infer Result ? NonNullable<Result> : never,
-  "name" | "model" | "system" | "pinned" | "unread" | "hidden">>;
+  "name" | "model" | "pinned" | "unread" | "hidden">>;
 
 function validateBotPatch(payload: unknown): BotPatch {
   if (!isRecord(payload)) {
@@ -45,7 +46,6 @@ function validateBotPatch(payload: unknown): BotPatch {
   return {
     ...(typeof payload.name === "string" ? { name: payload.name } : {}),
     ...(typeof payload.model === "string" || payload.model === null ? { model: payload.model ?? undefined } : {}),
-    ...(typeof payload.system === "string" || payload.system === null ? { system: payload.system ?? undefined } : {}),
     ...(typeof payload.pinned === "boolean" ? { pinned: payload.pinned } : {}),
     ...(typeof payload.unread === "boolean" ? { unread: payload.unread } : {}),
     ...(typeof payload.hidden === "boolean" ? { hidden: payload.hidden } : {}),
@@ -171,6 +171,9 @@ export async function runTurn(
   // for this bot AND the human hasn't taken the wheel.
   const info = containers?.get(botId);
   const withComputer = info && getControl(botId) === "bot";
+  const integrations = withComputer
+    ? { localComputer: computerIntegration(info) }
+    : undefined;
   const userEvent: RuntimeEvent = {
     eventId: newEventId(),
     provider: bot.engine,
@@ -185,9 +188,13 @@ export async function runTurn(
   const result = await instance.adapter.sendTurn({
     threadId: botId,
     text,
-    system: bot.system,
+    system: composeBotIdentity({
+      displayName: bot.name,
+      memory: store.botMemory(botId),
+      capabilities: { localComputer: integrations?.localComputer !== undefined },
+    }),
     model: bot.model,
-    ...(withComputer ? { integrations: { localComputer: computerIntegration(info) } } : {}),
+    ...(integrations ? { integrations } : {}),
   });
   return { turnId: result.turnId };
 }
@@ -262,22 +269,28 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get("/bots", async () => store.listBots());
 
-  app.post<{ Body: { name: string; engine: string; model?: string; system?: string } }>(
+  app.post<{ Body: { name: string; engine: string; model?: string } }>(
     "/bots",
     async (req, reply) => {
-      const { name, engine, model, system } = req.body;
+      if (isRecord(req.body) && Object.hasOwn(req.body, "system")) {
+        return reply.code(400).send({ error: "system is app-owned and cannot be supplied" });
+      }
+      const { name, engine, model } = req.body;
       if (!registry.hasEngine(engine)) {
         return reply.code(400).send({ error: "unknown engine" });
       }
       // An omitted model falls back to the engine default from Settings.
       const resolvedModel = model || config.read().defaults[engine] || undefined;
-      return store.createBot({ name, engine, model: resolvedModel, system });
+      return store.createBot({ name, engine, model: resolvedModel });
     },
   );
 
   app.patch<{ Params: { botId: string }; Body: unknown }>("/bots/:botId", async (req, reply) => {
     const current = store.getBot(req.params.botId);
     if (!current) return reply.code(404).send({ error: "bot not found" });
+    if (isRecord(req.body) && Object.hasOwn(req.body, "system")) {
+      return reply.code(400).send({ error: "system is app-owned and cannot be supplied" });
+    }
     const patch = validateBotPatch(req.body);
     return store.updateBot(req.params.botId, patch);
   });
@@ -299,7 +312,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       name: `${source.name} copy`,
       engine: source.engine,
       model: source.model,
-      system: source.system,
     });
   });
 

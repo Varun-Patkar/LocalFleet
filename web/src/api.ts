@@ -6,7 +6,6 @@ export interface Bot {
   name: string;
   engine: string;
   model?: string;
-  system?: string;
   createdAt: string;
   pinned: boolean;
   unread: boolean;
@@ -17,10 +16,9 @@ export interface CreateBotInput {
   name: string;
   engine: string;
   model?: string;
-  system?: string;
 }
 
-export type BotPatch = Partial<Pick<Bot, "name" | "model" | "system" | "pinned" | "unread" | "hidden">>;
+export type BotPatch = Partial<Pick<Bot, "name" | "model" | "pinned" | "unread" | "hidden">>;
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);

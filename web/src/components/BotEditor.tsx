@@ -21,7 +21,6 @@ export function BotEditor({ bot, engine, mode, onClose, actions }: BotEditorProp
 
   const [name, setName] = useState(bot.name);
   const [model, setModel] = useState(bot.model ?? engine?.models.default ?? "");
-  const [system, setSystem] = useState(bot.system ?? "");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -39,8 +38,6 @@ export function BotEditor({ bot, engine, mode, onClose, actions }: BotEditorProp
     if (mode === "edit") {
       const originalModel = bot.model ?? engine?.models.default ?? "";
       if (model !== originalModel) patch.model = model;
-      const originalSystem = bot.system ?? "";
-      if (system !== originalSystem) patch.system = system;
     }
     if (Object.keys(patch).length === 0) {
       onClose();
@@ -85,16 +82,6 @@ export function BotEditor({ bot, engine, mode, onClose, actions }: BotEditorProp
                   <option key={opt.id} value={opt.id}>{opt.label}</option>
                 ))}
               </select>
-            </label>
-
-            <label>
-              System prompt
-              <textarea
-                aria-label="System prompt"
-                value={system}
-                onChange={(e) => setSystem(e.target.value)}
-                rows={4}
-              />
             </label>
           </>
         )}
