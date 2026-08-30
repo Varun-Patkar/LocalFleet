@@ -38,7 +38,7 @@ test("renders user text as its own bubble row", () => {
   expect(screen.getByText("hi").closest(".bubble-row")).toHaveClass("user");
 });
 
-test("renders assistant GitHub-flavored Markdown as semantic content with safe external links", () => {
+test("renders assistant GitHub-flavored Markdown as semantic content with safe absolute links", () => {
   render(
     <Thread
       botId="b1"
@@ -48,7 +48,7 @@ test("renders assistant GitHub-flavored Markdown as semantic content with safe e
           eventId: "markdown",
           type: "item.completed",
           itemType: "assistant_text",
-          text: "## Deploy notes\n\n- Run `pnpm test`\n\n| State | Count |\n| --- | ---: |\n| passing | 3 |\n\n[Details](https://example.com/docs) [Unsafe](javascript:alert(1))\n\n<img src=x onerror=alert(1)>",
+          text: "## Deploy notes\n\n- Run `pnpm test`\n\n| State | Count |\n| --- | ---: |\n| passing | 3 |\n\n[Details](https://example.com/docs)",
         } as any,
       ]}
     />,
@@ -61,11 +61,70 @@ test("renders assistant GitHub-flavored Markdown as semantic content with safe e
   expect(screen.getByRole("link", { name: "Details" })).toHaveAttribute("target", "_blank");
   expect(screen.getByRole("link", { name: "Details" })).toHaveAttribute(
     "rel",
-    "noopener noreferrer",
+    "noreferrer noopener",
   );
-  expect(screen.getByText("Unsafe").closest("a")).toHaveAttribute("href", "");
   expect(screen.getByRole("link", { name: "Details" })).not.toHaveAttribute("node");
+});
+
+test("never renders assistant Markdown images as auto-fetching image elements", () => {
+  render(
+    <Thread
+      botId="b1"
+      events={[{
+        ...base,
+        eventId: "image",
+        type: "item.completed",
+        itemType: "assistant_text",
+        text: "Before ![tracking pixel](https://tracker.example/pixel.png) after",
+      } as any]}
+    />,
+  );
+
   expect(document.querySelector("img")).not.toBeInTheDocument();
+  expect(screen.getByText("[Image: tracking pixel]")).toBeInTheDocument();
+});
+
+test.each([
+  ["relative", "docs/readme"],
+  ["root relative", "/settings"],
+  ["protocol relative", "//example.com/docs"],
+  ["javascript", "javascript:alert(1)"],
+  ["data", "data:text/html,hello"],
+  ["file", "file:///tmp/secret.txt"],
+])("renders %s assistant href as inert text", (_label, href) => {
+  render(
+    <Thread
+      botId="b1"
+      events={[{
+        ...base,
+        eventId: `unsafe-${_label}`,
+        type: "item.completed",
+        itemType: "assistant_text",
+        text: `[Unsafe destination](${href})`,
+      } as any]}
+    />,
+  );
+
+  expect(screen.getByText("Unsafe destination").closest("a")).toBeNull();
+});
+
+test("keeps absolute loopback http links externalized for Electron policy handling", () => {
+  render(
+    <Thread
+      botId="b1"
+      events={[{
+        ...base,
+        eventId: "loopback-link",
+        type: "item.completed",
+        itemType: "assistant_text",
+        text: "[Local service](http://127.0.0.1:6900)",
+      } as any]}
+    />,
+  );
+
+  const link = screen.getByRole("link", { name: "Local service" });
+  expect(link).toHaveAttribute("target", "_blank");
+  expect(link).toHaveAttribute("rel", "noreferrer noopener");
 });
 
 test("keeps user-authored Markdown syntax literal", () => {
@@ -118,7 +177,9 @@ test("the first assistant content replaces typing dots and keeps the streaming c
 
   expect(screen.queryByRole("status", { name: "Assistant is typing" })).not.toBeInTheDocument();
   expect(screen.getByText("Hi")).toBeInTheDocument();
-  expect(screen.getByRole("status", { name: "Streaming response" })).toBeInTheDocument();
+  const caret = screen.getByRole("status", { name: "Streaming response" });
+  expect(caret.parentElement).toHaveClass("markdown", "markdown--streaming");
+  expect(caret.parentElement?.querySelector("p")).toHaveTextContent("Hi");
 });
 
 test("a failed turn clears pre-delta typing state", () => {

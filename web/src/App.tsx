@@ -12,6 +12,11 @@ import { OnboardingSplash } from "./components/OnboardingSplash.tsx";
 
 export const NARROW_QUERY = "(max-width: 768px)";
 
+interface AppToast {
+  id: number;
+  message: string;
+}
+
 /** Tracks the drawer breakpoint so an open drawer cannot strand on resize. */
 export function useIsNarrow(): boolean {
   const [narrow, setNarrow] = useState(
@@ -51,7 +56,8 @@ export function App() {
   const restoredActiveBot = useRef(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<AppToast | null>(null);
+  const toastId = useRef(0);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const railToggleRef = useRef<HTMLButtonElement>(null);
   const isNarrow = useIsNarrow();
@@ -115,7 +121,11 @@ export function App() {
     if (!toast) return;
     const timeout = window.setTimeout(() => setToast(null), 3000);
     return () => window.clearTimeout(timeout);
-  }, [toast]);
+  }, [toast?.id]);
+
+  function showToast(message: string) {
+    setToast({ id: ++toastId.current, message });
+  }
 
   function handleOpenOnboarding() {
     closeSettings();
@@ -197,7 +207,10 @@ export function App() {
       {settingsOpen && (
         <Settings
           onClose={closeSettings}
-          onSaved={() => setToast("Settings saved")}
+          onSaved={() => showToast("Settings saved")}
+          onRefreshWarning={(message) =>
+            showToast(`Settings saved, but provider refresh failed: ${message}`)
+          }
           section={settingsSection}
           onOpenOnboarding={handleOpenOnboarding}
         />
@@ -213,8 +226,8 @@ export function App() {
       )}
 
       {toast && (
-        <div className="app-toast" role="status">
-          {toast}
+        <div key={toast.id} className="app-toast" role="status">
+          {toast.message}
         </div>
       )}
 

@@ -166,24 +166,52 @@ test("save sends API key in patch and clears input after success", async () => {
   expect(screen.getByLabelText(/api key/i)).toHaveValue("");
 });
 
-test("shows provider refresh error after successful save if loadSetup fails", async () => {
+test("a persisted save closes and reports success before a failed provider refresh", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const onRefreshWarning = vi.fn();
   const api = makeApi();
   // loadSetup will fail; PUT already succeeded via the injected api mock.
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network failure")) as typeof fetch);
-  render(<Settings onClose={vi.fn()} api={api} />);
+  render(
+    <Settings
+      onClose={onClose}
+      onSaved={onSaved}
+      onRefreshWarning={onRefreshWarning}
+      api={api}
+    />,
+  );
   await waitFor(() => screen.getByLabelText(/api key/i));
 
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
   });
 
-  await waitFor(() => {
-    expect(screen.getByText(/provider refresh failed/i)).toBeInTheDocument();
-  });
-  // Config fields should still reflect the saved values (public config from PUT response).
-  expect(screen.getByRole("textbox", { name: /lm studio url/i })).toHaveValue(
-    "http://127.0.0.1:1234/v1",
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onRefreshWarning).toHaveBeenCalledWith("network failure");
+});
+
+test("disables Save while persistence is pending and sends only one PUT", async () => {
+  let resolveSave!: (config: PublicConfig) => void;
+  const pendingSave = new Promise<PublicConfig>((resolve) => { resolveSave = resolve; });
+  const api = makeApi({ putConfig: vi.fn().mockReturnValue(pendingSave) });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => [lmstudioEngine, openaiCompatEngine, ghcpEngine] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sampleConfig }) as typeof fetch,
   );
+  render(<Settings onClose={vi.fn()} api={api} />);
+  const save = await screen.findByRole("button", { name: /save settings/i });
+
+  fireEvent.click(save);
+  fireEvent.click(save);
+
+  expect(save).toBeDisabled();
+  expect(api.putConfig).toHaveBeenCalledTimes(1);
+
+  await act(async () => { resolveSave(sampleConfig); });
 });
 
 test("a failed config save keeps Settings open with its inline error", async () => {

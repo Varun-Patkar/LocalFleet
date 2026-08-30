@@ -170,10 +170,8 @@ test("the Windows Electron URL signal applies native-control clearance to the ra
 
   await renderApp();
 
-  expect(screen.getByRole("tablist", { name: /panel tabs/i })).toHaveStyle({
-    minHeight: "60px",
-    paddingRight: "138px",
-  });
+  expect(screen.getByRole("tablist", { name: /panel tabs/i }))
+    .toHaveClass("rail-tabs--titlebar-overlay");
 });
 
 test("a successful settings save closes the dialog and announces an app-level toast", async () => {
@@ -199,5 +197,75 @@ test("a successful settings save closes the dialog and announces an app-level to
   expect(screen.getByRole("status")).toHaveTextContent("Settings saved");
 
   act(() => vi.advanceTimersByTime(3000));
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+test("a refresh failure after persistence replaces the closed modal with an app-level warning", async () => {
+  useFleetStore.setState({ config, settingsOpen: true });
+  let engineRequest = 0;
+  let rejectRefresh!: (reason: Error) => void;
+  const refresh = new Promise<Response>((_resolve, reject) => { rejectRefresh = reject; });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/bots") return Promise.resolve({ ok: true, json: async () => [bot] } as Response);
+      if (url === "/config" && init?.method === "PUT") {
+        return Promise.resolve({ ok: true, json: async () => config } as Response);
+      }
+      if (url === "/engines" && engineRequest++ > 0) return refresh;
+      if (url === "/engines") return Promise.resolve({ ok: true, json: async () => [] } as Response);
+      return Promise.resolve({ ok: true, json: async () => config } as Response);
+    }) as typeof fetch,
+  );
+
+  await renderApp();
+  fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Settings saved");
+  });
+
+  rejectRefresh(new Error("provider probe failed"));
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Settings saved, but provider refresh failed: provider probe failed",
+    );
+  });
+});
+
+test("repeated identical save toasts remount and keep the second toast for its full duration", async () => {
+  useFleetStore.setState({ config, settingsOpen: true });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url === "/bots" ? [bot] : url === "/engines" ? [] : config;
+      return { ok: true, json: async () => body } as Response;
+    }) as typeof fetch,
+  );
+  await renderApp();
+  vi.useFakeTimers();
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+  });
+  const firstToast = screen.getByRole("status");
+  expect(firstToast).toHaveTextContent("Settings saved");
+
+  act(() => vi.advanceTimersByTime(2000));
+  act(() => useFleetStore.setState({ settingsOpen: true }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+  });
+  const secondToast = screen.getByRole("status");
+  expect(secondToast).toHaveTextContent("Settings saved");
+  expect(secondToast).not.toBe(firstToast);
+
+  act(() => vi.advanceTimersByTime(2999));
+  expect(screen.getByRole("status")).toBeInTheDocument();
+  act(() => vi.advanceTimersByTime(1));
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });

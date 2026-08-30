@@ -8,6 +8,7 @@ import {
 } from "./api.ts";
 
 const ACTIVE_BOT_KEY = "localfleet.activeBot";
+let setupGeneration = 0;
 
 function readActiveBot(): string | null {
   try {
@@ -74,7 +75,7 @@ export interface FleetState {
   selectBot(botId: string | null): Promise<void>;
   loadThread(botId: string): Promise<void>;
   connectSSE(): () => void;
-  loadSetup(): Promise<boolean>;
+  loadSetup(options?: { showOnboarding?: boolean }): Promise<boolean>;
   openSettings(section?: string): void;
   closeSettings(): void;
   dismissOnboarding(): void;
@@ -126,9 +127,11 @@ export const useFleetStore = create<FleetState>((set, get) => ({
     };
     return () => source.close();
   },
-  loadSetup: async () => {
+  loadSetup: async (options) => {
+    const generation = ++setupGeneration;
     try {
       const [engines, config] = await Promise.all([listEngines(), getConfig()]);
+      if (generation !== setupGeneration) return true;
       const dismissed = !!localStorage.getItem("localfleet.onboardingDismissed");
       const someAvailable = engines.some((e) => e.state === "available");
       const wanted = !someAvailable || !dismissed;
@@ -138,13 +141,14 @@ export const useFleetStore = create<FleetState>((set, get) => ({
         engines,
         config,
         setupError: null,
-        onboardingVisible: wanted && !state.settingsOpen,
+        onboardingVisible: options?.showOnboarding === false ? false : wanted && !state.settingsOpen,
       }));
       return true;
     } catch (e: unknown) {
+      if (generation !== setupGeneration) return false;
       set((state) => ({
         setupError: e instanceof Error ? e.message : String(e),
-        onboardingVisible: !state.settingsOpen,
+        onboardingVisible: options?.showOnboarding === false ? false : !state.settingsOpen,
       }));
       return false;
     }

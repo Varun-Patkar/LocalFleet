@@ -9,6 +9,16 @@ export interface ThreadProps {
   events: RuntimeEvent[];
 }
 
+function isAbsoluteHttpUrl(href: string | undefined): href is string {
+  if (!href || !/^https?:\/\//i.test(href)) return false;
+  try {
+    const url = new URL(href);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 // A rendered transcript row: an assistant bubble, a tool activity chip, or an
 // open permission/question request awaiting a decision.
 type Row =
@@ -126,38 +136,51 @@ export function Thread({ botId, events }: ThreadProps) {
           <div key={`${row.id}-${i}`} className={`bubble-row ${row.kind}`}>
             <div className={`bubble ${row.kind}`}>
               {row.kind === "assistant" ? (
-                <div className="bubble-text markdown">
+                <div
+                  className={`bubble-text markdown${row.id === streamingRowId ? " markdown--streaming" : ""}`}
+                >
                   <ReactMarkdown
                     remarkPlugins={[remarkGfm]}
                     components={{
-                      a: ({ node, href, ...props }) => {
+                      a: ({ node, href, children, ...props }) => {
                         void node;
-                        const external = /^https?:\/\//i.test(href ?? "");
+                        if (!isAbsoluteHttpUrl(href)) return <span>{children}</span>;
                         return (
                           <a
                             href={href}
                             {...props}
-                            {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-                          />
+                            target="_blank"
+                            rel="noreferrer noopener"
+                          >
+                            {children}
+                          </a>
+                        );
+                      },
+                      img: ({ node, alt }) => {
+                        void node;
+                        return (
+                          <span className="markdown-image-placeholder">
+                            {alt ? `[Image: ${alt}]` : "[Image]"}
+                          </span>
                         );
                       },
                     }}
                   >
                     {row.text}
                   </ReactMarkdown>
+                  {row.id === streamingRowId && (
+                    <span
+                      className="streaming-caret"
+                      role="status"
+                      aria-label="Streaming response"
+                      data-testid="streaming-caret"
+                    >
+                      <span className="visually-hidden">Streaming response</span>
+                    </span>
+                  )}
                 </div>
               ) : (
                 <span className="bubble-text">{row.text}</span>
-              )}
-              {row.kind === "assistant" && row.id === streamingRowId && (
-                <span
-                  className="streaming-caret"
-                  role="status"
-                  aria-label="Streaming response"
-                  data-testid="streaming-caret"
-                >
-                  <span className="visually-hidden">Streaming response</span>
-                </span>
               )}
             </div>
           </div>

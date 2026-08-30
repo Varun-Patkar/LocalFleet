@@ -6,11 +6,12 @@
   --text: #e6e9ee;
   --text-dim: #8b93a1;
   --bubble-assistant: #1b2026;
-  --bubble-user: #2b5cff;
+  --bubble-user: #214fc6;
   --chip-bg: #191d22;
   --chip-text: #9aa4b2;
   --accent: #2b8cff;
   --accent-dim: rgba(43, 140, 255, 0.15);
+  --primary-fill: #1769c2;
   --unread: #2b8cff;
   --success: #22c55e;
   --error: #ef4444;
@@ -417,6 +418,12 @@ body {
   margin: 0.65em 0;
 }
 
+/* The caret follows the final paragraph's text rather than starting a new
+   line after ReactMarkdown's block-level paragraph. */
+.markdown--streaming > p:last-of-type:last-child {
+  display: inline;
+}
+
 .markdown ul,
 .markdown ol {
   margin: 0.65em 0;
@@ -625,6 +632,12 @@ body {
   display: flex;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+/* Electron's native controls occupy the complete overlay strip. Keep both
+   tabs full-width beneath it; browsers never receive this modifier class. */
+.rail-tabs--titlebar-overlay {
+  padding-top: env(titlebar-area-height, var(--header-h));
 }
 
 .rail-tab {
@@ -1296,8 +1309,8 @@ body {
 }
 
 .settings-footer button:last-child {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--primary-fill);
+  border-color: var(--primary-fill);
   color: #fff;
 }
 

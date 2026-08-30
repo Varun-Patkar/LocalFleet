@@ -15,6 +15,7 @@ interface SettingsApi {
 export interface SettingsProps {
   onClose: () => void;
   onSaved?: () => void;
+  onRefreshWarning?: (message: string) => void;
   section?: string | null;
   onOpenOnboarding?: () => void;
   api?: Partial<SettingsApi>;
@@ -57,7 +58,7 @@ function ProviderDefaultModel({
   );
 }
 
-export function Settings({ onClose, onSaved, section, onOpenOnboarding, api }: SettingsProps) {
+export function Settings({ onClose, onSaved, onRefreshWarning, section, onOpenOnboarding, api }: SettingsProps) {
   const doputConfig = api?.putConfig ?? apiPutConfig;
 
   const storeEngines = useFleetStore((s) => s.engines);
@@ -71,8 +72,10 @@ export function Settings({ onClose, onSaved, section, onOpenOnboarding, api }: S
   const [apiKey, setApiKey] = useState("");
   const [defaults, setDefaults] = useState<Record<string, string>>(() => ({ ...(storeConfig?.defaults ?? {}) }));
   const [copyResult, setCopyResult] = useState<{ key: string; ok: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  const savingRef = useRef(false);
   // Tracks whether draft has been initialised from store config at least once.
   const configInitialized = useRef(false);
 
@@ -91,6 +94,9 @@ export function Settings({ onClose, onSaved, section, onOpenOnboarding, api }: S
   }, [section, dataLoaded]);
 
   async function handleSave() {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
     setError(null);
     const patch: ConfigPatch = {
       engines: {
@@ -106,13 +112,17 @@ export function Settings({ onClose, onSaved, section, onOpenOnboarding, api }: S
       setOpenaiUrl(updated.openaiCompat.url);
       setApiKey("");
       setDefaults({ ...updated.defaults });
-      const refreshed = await useFleetStore.getState().loadSetup();
-      if (refreshed) {
-        onClose();
-        onSaved?.();
+      onClose();
+      onSaved?.();
+      const refreshed = await useFleetStore.getState().loadSetup({ showOnboarding: false });
+      if (!refreshed) {
+        onRefreshWarning?.(useFleetStore.getState().setupError ?? "Provider refresh failed");
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   }
 
@@ -315,8 +325,8 @@ export function Settings({ onClose, onSaved, section, onOpenOnboarding, api }: S
               <button type="button" onClick={onClose}>
                 Cancel
               </button>
-              <button type="button" onClick={() => void handleSave()}>
-                Save settings
+              <button type="button" disabled={saving} onClick={() => void handleSave()}>
+                {saving ? "Saving settings" : "Save settings"}
               </button>
             </div>
           </>

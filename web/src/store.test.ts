@@ -1,7 +1,17 @@
 import { afterEach, test, expect, vi } from "vitest";
 import { mergeEvents, reduce, sortBots, useFleetStore } from "./store.ts";
 import type { EngineDescription } from "@localfleet/shared";
-import type { Bot } from "./api.ts";
+import type { Bot, PublicConfig } from "./api.ts";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
 
 function bot(id: string, overrides: Partial<Bot> = {}): Bot {
   return {
@@ -205,6 +215,50 @@ test("loadSetup success after a prior failure clears setupError", async () => {
   const state = useFleetStore.getState();
   expect(state.setupError).toBeNull();
   expect(state.onboardingVisible).toBe(false);
+});
+
+test("an older loadSetup completion cannot overwrite a newer result", async () => {
+  const oldEngines = deferred<Response>();
+  const oldConfig = deferred<Response>();
+  const newEngines = deferred<Response>();
+  const newConfig = deferred<Response>();
+  const engineResponses = [oldEngines.promise, newEngines.promise];
+  const configResponses = [oldConfig.promise, newConfig.promise];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) => {
+      const queue = String(input) === "/engines" ? engineResponses : configResponses;
+      return queue.shift()!;
+    }) as typeof fetch,
+  );
+
+  const older = useFleetStore.getState().loadSetup();
+  const newer = useFleetStore.getState().loadSetup();
+  const currentEngines = [
+    { engine: "ghcp", displayName: "New", access: "subscription", state: "available", models: { default: "new-model", options: [] } },
+  ] as EngineDescription[];
+  const currentConfig: PublicConfig = {
+    lmstudio: { url: "http://new.example/v1" },
+    openaiCompat: { url: "https://new.example/v1", apiKeyConfigured: false },
+    defaults: { ghcp: "new-model" },
+  };
+  newEngines.resolve({ ok: true, json: async () => currentEngines } as Response);
+  newConfig.resolve({ ok: true, json: async () => currentConfig } as Response);
+  await newer;
+
+  oldEngines.resolve({ ok: true, json: async () => [] } as Response);
+  oldConfig.resolve({
+    ok: true,
+    json: async () => ({
+      lmstudio: { url: "http://old.example/v1" },
+      openaiCompat: { url: "https://old.example/v1", apiKeyConfigured: false },
+      defaults: {},
+    }),
+  } as Response);
+  await older;
+
+  expect(useFleetStore.getState().engines).toEqual(currentEngines);
+  expect(useFleetStore.getState().config).toEqual(currentConfig);
 });
 
 // ── setup surface exclusivity ─────────────────────────────────────────────

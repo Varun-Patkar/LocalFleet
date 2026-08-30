@@ -45,10 +45,9 @@ export function RightRail({ botId, computerApi, titleBarOverlay, onCloseDrawer, 
   return (
     <aside id="right-rail" className="right-rail" aria-label="Bot panel">
       <div
-        className="rail-tabs"
+        className={`rail-tabs${titleBarOverlay ? " rail-tabs--titlebar-overlay" : ""}`}
         role="tablist"
         aria-label="Panel tabs"
-        style={titleBarOverlay ? { minHeight: 60, paddingRight: 138 } : undefined}
       >
         {TABS.map(({ id, label, Icon }, index) => (
           <button

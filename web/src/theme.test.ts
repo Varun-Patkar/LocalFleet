@@ -52,6 +52,24 @@ function block(source: string, opener: string): string {
 
 const reducedMotion = block(css, "@media (prefers-reduced-motion: reduce)");
 
+function hexToken(root: string, name: string): string {
+  const match = new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, "i").exec(root);
+  expect(match, `${name} must be a six-digit hex color`).not.toBeNull();
+  return match![1];
+}
+
+function contrast(left: string, right: string): number {
+  const luminance = (hex: string) => {
+    const channels = [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255);
+    const [r, g, b] = channels.map((channel) =>
+      channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
+    );
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const values = [luminance(left), luminance(right)].sort((a, b) => b - a);
+  return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
 test("the unread dot targets the avatar root itself", () => {
   expect(css).toContain('.bot-avatar[data-state="unread"]::after');
   expect(css).not.toContain('[data-state="unread"] .bot-avatar::after');
@@ -91,6 +109,27 @@ test("provider-row action cluster fills row width and shrinks on narrow viewport
 
 test("the chat header keeps the 60px Electron overlay height", () => {
   expect(css).toMatch(/--header-h:\s*60px/);
+});
+
+test("Electron rail tabs clear the full native titlebar strip without sacrificing tab width", () => {
+  const overlay = block(css, ".rail-tabs--titlebar-overlay {");
+  expect(overlay).toMatch(/padding-top:\s*env\(titlebar-area-height,\s*var\(--header-h\)\)/);
+  expect(overlay).not.toMatch(/padding-right/);
+  expect(overlay).not.toMatch(/width/);
+});
+
+test("the final streaming Markdown paragraph stays inline with its caret", () => {
+  const streaming = block(css, ".markdown--streaming > p:last-of-type:last-child {");
+  expect(streaming).toMatch(/display:\s*inline/);
+});
+
+test("normal white text on user bubbles and filled Settings actions meets WCAG AA", () => {
+  const root = block(css, ":root {");
+  expect(contrast(hexToken(root, "--bubble-user"), "#ffffff")).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(hexToken(root, "--primary-fill"), "#ffffff")).toBeGreaterThanOrEqual(4.5);
+  expect(block(css, ".settings-footer button:last-child {")).toContain(
+    "background: var(--primary-fill)",
+  );
 });
 
 // ── reduced motion ────────────────────────────────────────────────────────

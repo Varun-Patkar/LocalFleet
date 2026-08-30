@@ -48,13 +48,13 @@ test("windows overlay mode clears native controls while browser mode keeps compa
     <RightRail botId="b1" computerApi={computerApi} titleBarOverlay />,
   );
   const overlayTabs = screen.getByRole("tablist", { name: /panel tabs/i });
-  expect(overlayTabs).toHaveStyle({ minHeight: "60px", paddingRight: "138px" });
+  expect(overlayTabs).toHaveClass("rail-tabs--titlebar-overlay");
+  expect(screen.getByRole("tab", { name: /computer/i })).toBeVisible();
+  expect(screen.getByRole("tab", { name: /routines/i })).toBeVisible();
 
   rerender(<RightRail botId="b1" computerApi={computerApi} />);
-  expect(screen.getByRole("tablist", { name: /panel tabs/i })).not.toHaveStyle({
-    minHeight: "60px",
-    paddingRight: "138px",
-  });
+  expect(screen.getByRole("tablist", { name: /panel tabs/i }))
+    .not.toHaveClass("rail-tabs--titlebar-overlay");
 });
 
 // ── tab semantics ────────────────────────────────────────────────────────
