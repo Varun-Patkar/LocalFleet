@@ -2,7 +2,7 @@ import { afterEach, beforeEach, test, expect, vi } from "vitest";
 import { render, screen, cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { App } from "./App.tsx";
 import { useFleetStore } from "./store.ts";
-import type { Bot } from "./api.ts";
+import type { Bot, PublicConfig } from "./api.ts";
 
 const bot: Bot = {
   id: "b1",
@@ -12,6 +12,12 @@ const bot: Bot = {
   pinned: false,
   unread: false,
   hidden: false,
+};
+
+const config: PublicConfig = {
+  lmstudio: { url: "http://127.0.0.1:1234/v1" },
+  openaiCompat: { url: "https://api.example.com/v1", apiKeyConfigured: false },
+  defaults: {},
 };
 
 const listeners = new Set<() => void>();
@@ -52,9 +58,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+  window.history.replaceState({}, "", "/");
 });
 
 async function renderApp() {
@@ -154,4 +162,42 @@ test("the rail toggle drawer closes on widening as well", async () => {
   await waitFor(() => {
     expect(document.querySelector(".app")).not.toHaveClass("app--rail-open");
   });
+});
+
+test("the Windows Electron URL signal applies native-control clearance to the rail", async () => {
+  window.history.replaceState({}, "", "/?titleBarOverlay=1");
+  useFleetStore.setState({ activeBot: "b1" });
+
+  await renderApp();
+
+  expect(screen.getByRole("tablist", { name: /panel tabs/i })).toHaveStyle({
+    minHeight: "60px",
+    paddingRight: "138px",
+  });
+});
+
+test("a successful settings save closes the dialog and announces an app-level toast", async () => {
+  useFleetStore.setState({ config, settingsOpen: true });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url === "/bots" ? [bot] : url === "/engines" ? [] : config;
+      return { ok: true, json: async () => body } as Response;
+    }) as typeof fetch,
+  );
+
+  await renderApp();
+  expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+
+  vi.useFakeTimers();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+  });
+
+  expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("Settings saved");
+
+  act(() => vi.advanceTimersByTime(3000));
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });

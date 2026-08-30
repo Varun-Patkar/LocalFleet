@@ -51,6 +51,7 @@ export function App() {
   const restoredActiveBot = useRef(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const railToggleRef = useRef<HTMLButtonElement>(null);
   const isNarrow = useIsNarrow();
@@ -110,6 +111,12 @@ export function App() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [drawerOpen, sidebarOpen, railOpen, closeSidebar, closeRail]);
 
+  useEffect(() => {
+    if (!toast) return;
+    const timeout = window.setTimeout(() => setToast(null), 3000);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
+
   function handleOpenOnboarding() {
     closeSettings();
     showOnboarding();
@@ -121,6 +128,7 @@ export function App() {
   const avatarState = activeBotData
     ? deriveBotVisualState(botEvents, true, activeBotData.unread)
     : "idle";
+  const titleBarOverlay = new URLSearchParams(window.location.search).get("titleBarOverlay") === "1";
 
   const appClasses = [
     "app",
@@ -180,6 +188,7 @@ export function App() {
         <RightRail
           botId={activeBot}
           computerApi={{ startComputer, setControl }}
+          titleBarOverlay={titleBarOverlay}
           onCloseDrawer={isNarrow ? closeRail : undefined}
           drawerOpen={railOpen}
         />
@@ -188,6 +197,7 @@ export function App() {
       {settingsOpen && (
         <Settings
           onClose={closeSettings}
+          onSaved={() => setToast("Settings saved")}
           section={settingsSection}
           onOpenOnboarding={handleOpenOnboarding}
         />
@@ -200,6 +210,12 @@ export function App() {
           onDismiss={dismissOnboarding}
           onRetry={() => void loadSetup()}
         />
+      )}
+
+      {toast && (
+        <div className="app-toast" role="status">
+          {toast}
+        </div>
       )}
 
       {drawerOpen && (

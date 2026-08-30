@@ -14,6 +14,7 @@ interface SettingsApi {
 
 export interface SettingsProps {
   onClose: () => void;
+  onSaved?: () => void;
   section?: string | null;
   onOpenOnboarding?: () => void;
   api?: Partial<SettingsApi>;
@@ -56,7 +57,7 @@ function ProviderDefaultModel({
   );
 }
 
-export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsProps) {
+export function Settings({ onClose, onSaved, section, onOpenOnboarding, api }: SettingsProps) {
   const doputConfig = api?.putConfig ?? apiPutConfig;
 
   const storeEngines = useFleetStore((s) => s.engines);
@@ -105,7 +106,11 @@ export function Settings({ onClose, section, onOpenOnboarding, api }: SettingsPr
       setOpenaiUrl(updated.openaiCompat.url);
       setApiKey("");
       setDefaults({ ...updated.defaults });
-      await useFleetStore.getState().loadSetup();
+      const refreshed = await useFleetStore.getState().loadSetup();
+      if (refreshed) {
+        onClose();
+        onSaved?.();
+      }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }

@@ -43,6 +43,20 @@ test("right rail root has stable rail class", () => {
   expect(rail).toBeInTheDocument();
 });
 
+test("windows overlay mode clears native controls while browser mode keeps compact tabs", () => {
+  const { rerender } = render(
+    <RightRail botId="b1" computerApi={computerApi} titleBarOverlay />,
+  );
+  const overlayTabs = screen.getByRole("tablist", { name: /panel tabs/i });
+  expect(overlayTabs).toHaveStyle({ minHeight: "60px", paddingRight: "138px" });
+
+  rerender(<RightRail botId="b1" computerApi={computerApi} />);
+  expect(screen.getByRole("tablist", { name: /panel tabs/i })).not.toHaveStyle({
+    minHeight: "60px",
+    paddingRight: "138px",
+  });
+});
+
 // ── tab semantics ────────────────────────────────────────────────────────
 
 test("each tab controls a labelled tabpanel", () => {

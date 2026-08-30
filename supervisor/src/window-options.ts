@@ -21,3 +21,10 @@ export function mainWindowChromeOptions(platform: NodeJS.Platform): MainWindowCh
   }
   return { titleBarStyle: "default" };
 }
+
+export function mainWindowUrl(baseUrl: string, platform: NodeJS.Platform): string {
+  if (platform !== "win32") return baseUrl;
+  const url = new URL(baseUrl);
+  url.searchParams.set("titleBarOverlay", "1");
+  return url.toString();
+}

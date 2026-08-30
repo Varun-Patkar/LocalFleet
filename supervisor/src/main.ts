@@ -8,7 +8,7 @@ import { shouldRemoveOwnedReadyFile, staleReadyTempPaths } from "./ready-file.ts
 import { runShutdown } from "./shutdown.ts";
 import { APP_URL, classifyNavigationTarget, classifyOpenLinkTarget } from "./url-policy.ts";
 import { createWindowLifecycle, type WindowLifecycle } from "./window-lifecycle.ts";
-import { mainWindowChromeOptions } from "./window-options.ts";
+import { mainWindowChromeOptions, mainWindowUrl } from "./window-options.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -196,7 +196,7 @@ if (!app.requestSingleInstanceLock()) {
     lifecycle = createWindowLifecycle(mainWindow);
     mainWindow.on("close", (event) => lifecycle?.handleClose(event));
     const rendererReady = waitForMainWindowReady(mainWindow);
-    await mainWindow.loadURL(APP_URL);
+    await mainWindow.loadURL(mainWindowUrl(APP_URL, process.platform));
     await rendererReady;
     writeReadyFile();
     lifecycle.markReady();

@@ -1,4 +1,6 @@
 import type { RuntimeEvent } from "@localfleet/shared";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { respondToRequest } from "../api.ts";
 import { PermissionCard, type PermissionRequest } from "./PermissionCard.tsx";
 
@@ -18,10 +20,15 @@ type Row =
 // Fold the canonical event stream into ordered rows, accumulating
 // assistant_text deltas into the current assistant bubble. `streamingRowId`
 // names the one assistant row still receiving deltas, if any.
-export function toRows(events: RuntimeEvent[]): { rows: Row[]; streamingRowId: string | null } {
+export function toRows(events: RuntimeEvent[]): {
+  rows: Row[];
+  streamingRowId: string | null;
+  awaitingAssistant: boolean;
+} {
   const rows: Row[] = [];
   let current: { kind: "assistant"; id: string; text: string } | null = null;
   let turnOpen = false;
+  let assistantContentSeen = false;
   const resolved = new Set<string>();
 
   for (const e of events) {
@@ -33,8 +40,13 @@ export function toRows(events: RuntimeEvent[]): { rows: Row[]; streamingRowId: s
       case "turn.started":
         current = null;
         turnOpen = true;
+        assistantContentSeen = false;
         break;
       case "turn.completed":
+        turnOpen = false;
+        break;
+      case "runtime.error":
+        current = null;
         turnOpen = false;
         break;
       case "item.started":
@@ -66,6 +78,7 @@ export function toRows(events: RuntimeEvent[]): { rows: Row[]; streamingRowId: s
             rows.push(current);
           }
           current.text += e.delta;
+          if (current.text.length > 0) assistantContentSeen = true;
         }
         break;
       case "item.completed":
@@ -75,6 +88,7 @@ export function toRows(events: RuntimeEvent[]): { rows: Row[]; streamingRowId: s
           break;
         }
         if (e.itemType === "assistant_text") {
+          assistantContentSeen = true;
           if (current) current.text = e.text;
           else rows.push({ kind: "assistant", id: e.itemId ?? e.eventId, text: e.text });
           current = null;
@@ -84,11 +98,15 @@ export function toRows(events: RuntimeEvent[]): { rows: Row[]; streamingRowId: s
         break;
     }
   }
-  return { rows, streamingRowId: turnOpen && current ? current.id : null };
+  return {
+    rows,
+    streamingRowId: turnOpen && current ? current.id : null,
+    awaitingAssistant: turnOpen && !assistantContentSeen,
+  };
 }
 
 export function Thread({ botId, events }: ThreadProps) {
-  const { rows, streamingRowId } = toRows(events);
+  const { rows, streamingRowId, awaitingAssistant } = toRows(events);
   return (
     <div className="thread">
       {rows.map((row, i) =>
@@ -107,15 +125,54 @@ export function Thread({ botId, events }: ThreadProps) {
         ) : (
           <div key={`${row.id}-${i}`} className={`bubble-row ${row.kind}`}>
             <div className={`bubble ${row.kind}`}>
-              <span className="bubble-text">{row.text}</span>
+              {row.kind === "assistant" ? (
+                <div className="bubble-text markdown">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={{
+                      a: ({ node, href, ...props }) => {
+                        void node;
+                        const external = /^https?:\/\//i.test(href ?? "");
+                        return (
+                          <a
+                            href={href}
+                            {...props}
+                            {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                          />
+                        );
+                      },
+                    }}
+                  >
+                    {row.text}
+                  </ReactMarkdown>
+                </div>
+              ) : (
+                <span className="bubble-text">{row.text}</span>
+              )}
               {row.kind === "assistant" && row.id === streamingRowId && (
-                <span className="streaming-caret" role="status" data-testid="streaming-caret">
+                <span
+                  className="streaming-caret"
+                  role="status"
+                  aria-label="Streaming response"
+                  data-testid="streaming-caret"
+                >
                   <span className="visually-hidden">Streaming response</span>
                 </span>
               )}
             </div>
           </div>
         ),
+      )}
+      {awaitingAssistant && (
+        <div className="bubble-row assistant">
+          <div className="bubble assistant typing-bubble">
+            <span className="typing-indicator" role="status" aria-label="Assistant is typing">
+              <span className="typing-dot" aria-hidden="true" />
+              <span className="typing-dot" aria-hidden="true" />
+              <span className="typing-dot" aria-hidden="true" />
+            </span>
+          </div>
+        </div>
       )}
     </div>
   );

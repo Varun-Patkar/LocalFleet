@@ -6,6 +6,7 @@ import { Routines } from "./Routines.tsx";
 export interface RightRailProps {
   botId: string;
   computerApi: ComputerPanelApi;
+  titleBarOverlay?: boolean;
   onCloseDrawer?: () => void;
   drawerOpen?: boolean;
 }
@@ -17,7 +18,7 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"];
 
-export function RightRail({ botId, computerApi, onCloseDrawer, drawerOpen }: RightRailProps) {
+export function RightRail({ botId, computerApi, titleBarOverlay, onCloseDrawer, drawerOpen }: RightRailProps) {
   const [tab, setTab] = useState<TabId>("computer");
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
@@ -43,7 +44,12 @@ export function RightRail({ botId, computerApi, onCloseDrawer, drawerOpen }: Rig
 
   return (
     <aside id="right-rail" className="right-rail" aria-label="Bot panel">
-      <div className="rail-tabs" role="tablist" aria-label="Panel tabs">
+      <div
+        className="rail-tabs"
+        role="tablist"
+        aria-label="Panel tabs"
+        style={titleBarOverlay ? { minHeight: 60, paddingRight: 138 } : undefined}
+      >
         {TABS.map(({ id, label, Icon }, index) => (
           <button
             key={id}

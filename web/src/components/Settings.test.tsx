@@ -186,6 +186,20 @@ test("shows provider refresh error after successful save if loadSetup fails", as
   );
 });
 
+test("a failed config save keeps Settings open with its inline error", async () => {
+  const onClose = vi.fn();
+  const api = makeApi({ putConfig: vi.fn().mockRejectedValue(new Error("save failed")) });
+  render(<Settings onClose={onClose} api={api} />);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+  });
+
+  expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("save failed");
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 test("GHCP install command copy button has action-btn class and icon", async () => {
   render(<Settings onClose={vi.fn()} api={makeApi()} />);
   await waitFor(() => {

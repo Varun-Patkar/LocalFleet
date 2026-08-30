@@ -74,7 +74,7 @@ export interface FleetState {
   selectBot(botId: string | null): Promise<void>;
   loadThread(botId: string): Promise<void>;
   connectSSE(): () => void;
-  loadSetup(): Promise<void>;
+  loadSetup(): Promise<boolean>;
   openSettings(section?: string): void;
   closeSettings(): void;
   dismissOnboarding(): void;
@@ -140,11 +140,13 @@ export const useFleetStore = create<FleetState>((set, get) => ({
         setupError: null,
         onboardingVisible: wanted && !state.settingsOpen,
       }));
+      return true;
     } catch (e: unknown) {
       set((state) => ({
         setupError: e instanceof Error ? e.message : String(e),
         onboardingVisible: !state.settingsOpen,
       }));
+      return false;
     }
   },
   openSettings: (section) => set({ settingsOpen: true, settingsSection: section ?? null, onboardingVisible: false }),
