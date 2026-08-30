@@ -269,3 +269,50 @@ test("repeated identical save toasts remount and keep the second toast for its f
   act(() => vi.advanceTimersByTime(1));
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
+
+test("applying an approved proposal resolution refreshes the routines panel contents", async () => {
+  useFleetStore.setState({ activeBot: "b1", threads: { b1: [] } });
+  const oldRoutine = { id: "old", botId: "b1", prompt: "Before approval", intervalMs: 60_000, lastRunAt: 0 };
+  const approvedRoutine = { id: "new", botId: "b1", prompt: "Approved routine", intervalMs: 120_000, lastRunAt: 0 };
+  let routineRequest = 0;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const body = url === "/bots"
+      ? [bot]
+      : url === "/engines"
+        ? []
+        : url === "/config"
+          ? config
+          : url === "/threads/b1"
+            ? []
+            : url === "/bots/b1/routines"
+              ? (routineRequest++ === 0 ? [oldRoutine] : [approvedRoutine])
+              : [];
+    return { ok: true, json: async () => body } as Response;
+  }) as typeof fetch);
+
+  await renderApp();
+  fireEvent.click(screen.getByRole("tab", { name: "Routines" }));
+  expect(await screen.findByText(/Before approval/)).toBeInTheDocument();
+
+  act(() => useFleetStore.getState().applyEvent({
+    eventId: "resolution-1",
+    provider: "fake",
+    threadId: "b1",
+    createdAt: "2026-08-30T12:00:00.000Z",
+    type: "routine.proposal.resolved",
+    proposal: {
+      id: "proposal-1",
+      botId: "b1",
+      operation: "create",
+      prompt: "Approved routine",
+      intervalMs: 120_000,
+      status: "approved",
+      createdAt: "2026-08-30T11:59:00.000Z",
+      decidedAt: "2026-08-30T12:00:00.000Z",
+    },
+  }));
+
+  expect(await screen.findByText(/Approved routine/)).toBeInTheDocument();
+  expect(screen.queryByText(/Before approval/)).not.toBeInTheDocument();
+});
