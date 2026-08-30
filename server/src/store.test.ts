@@ -263,8 +263,8 @@ test("a pending routine proposal is durable and does not mutate routines", () =>
     reason: "A durable daily habit",
     status: "pending",
   });
-  expect(s.listRoutineProposals(bot.id)).toEqual([proposal]);
-  expect(s.getRoutineProposal(proposal.id)).toEqual(proposal);
+  expect(s.listRoutineProposals(bot.id)).toEqual([proposal.proposal]);
+  expect(s.getRoutineProposal(proposal.id)).toEqual(proposal.proposal);
   expect(s.listRoutines(bot.id)).toEqual([]);
   s.close();
 });
@@ -346,5 +346,57 @@ test("routine updates require ownership and deleting a bot cascades its proposal
   expect(s.updateRoutine(owner.id, routine.id, { prompt: "Owned" }).prompt).toBe("Owned");
   expect(s.deleteBot(owner.id)).toBe(true);
   expect(s.getRoutineProposal(proposal.id)).toBeUndefined();
+  s.close();
+});
+
+test("proposal creation transaction returns a canonical pending outbox event", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const s = openStore(dir);
+  const bot = s.createBot({ name: "Planner", engine: "lmstudio" });
+
+  const committed = s.createRoutineProposal({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Check alerts",
+    intervalMs: 60_000,
+  });
+
+  expect(committed.proposal.status).toBe("pending");
+  expect(committed.event).toMatchObject({
+    type: "routine.proposed",
+    threadId: bot.id,
+    proposal: committed.proposal,
+  });
+  expect(s.pendingOutboxEvents()).toEqual([committed.event]);
+  expect(s.readThread(bot.id)).toEqual([committed.event]);
+
+  s.appendEvent(bot.id, committed.event);
+  s.appendEvent(bot.id, committed.event);
+  s.markOutboxDelivered(committed.event.eventId);
+  expect(s.pendingOutboxEvents()).toEqual([]);
+  expect(s.readThread(bot.id)).toEqual([committed.event]);
+  s.close();
+});
+
+test("same-decision replay returns the stable resolution event and never repeats mutation", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const s = openStore(dir);
+  const bot = s.createBot({ name: "Planner", engine: "lmstudio" });
+  const created = s.createRoutineProposal({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Check alerts",
+    intervalMs: 60_000,
+  });
+  s.markOutboxDelivered(created.event.eventId);
+
+  const first = s.decideRoutineProposal(bot.id, created.proposal.id, "approved");
+  const replay = s.decideRoutineProposal(bot.id, created.proposal.id, "approved");
+
+  expect(replay.replayed).toBe(true);
+  expect(replay.event.eventId).toBe(first.event.eventId);
+  expect(s.pendingOutboxEvents()).toEqual([first.event]);
+  expect(s.listRoutines(bot.id)).toHaveLength(1);
+  expect(s.readThread(bot.id).filter((event) => event.type === "routine.proposal.resolved")).toEqual([first.event]);
   s.close();
 });

@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { newId, type RuntimeEvent } from "@localfleet/shared";
+import { newEventId, newId, type RuntimeEvent } from "@localfleet/shared";
 import { normalizeBotName } from "./bot-name.ts";
 
 export interface Routine {
@@ -30,7 +30,13 @@ export interface RoutineProposal {
 
 export interface RoutineProposalDecision {
   proposal: RoutineProposal;
+  event: RuntimeEvent;
   replayed: boolean;
+}
+
+export interface CommittedRoutineProposal extends RoutineProposal {
+  proposal: RoutineProposal;
+  event: RuntimeEvent;
 }
 
 export interface Bot {
@@ -66,7 +72,7 @@ export interface Store {
     prompt?: string;
     intervalMs?: number;
     reason?: string;
-  }): RoutineProposal;
+  }): CommittedRoutineProposal;
   listRoutineProposals(botId: string): RoutineProposal[];
   getRoutineProposal(id: string): RoutineProposal | undefined;
   decideRoutineProposal(
@@ -74,6 +80,8 @@ export interface Store {
     id: string,
     decision: Exclude<RoutineProposalStatus, "pending">,
   ): RoutineProposalDecision;
+  pendingOutboxEvents(): RuntimeEvent[];
+  markOutboxDelivered(eventId: string): void;
   dueRoutines(now: number): Routine[];
   markRun(id: string, now: number): void;
   close(): void;
@@ -271,8 +279,64 @@ export function openStore(dataDir: string): Store {
       decidedAt TEXT
     )`,
   );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS thread_events (
+      eventId TEXT PRIMARY KEY,
+      threadId TEXT NOT NULL,
+      payload TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS event_outbox (
+      eventId TEXT PRIMARY KEY REFERENCES thread_events(eventId) ON DELETE CASCADE,
+      threadId TEXT NOT NULL,
+      eventType TEXT NOT NULL,
+      aggregateId TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 0
+    )`,
+  );
 
   const threadPath = (threadId: string) => join(threadsDir, `${threadId}.ndjson`);
+  const ndjsonIds = new Map<string, Set<string>>();
+  const idsForThread = (threadId: string): Set<string> => {
+    const cached = ndjsonIds.get(threadId);
+    if (cached) return cached;
+    const ids = new Set<string>();
+    try {
+      for (const line of readFileSync(threadPath(threadId), "utf8").split("\n").filter(Boolean)) {
+        const event = JSON.parse(line) as RuntimeEvent;
+        ids.add(event.eventId);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    ndjsonIds.set(threadId, ids);
+    return ids;
+  };
+  const insertCanonicalEvent = db.prepare(
+    `INSERT OR IGNORE INTO thread_events (eventId, threadId, payload) VALUES (?, ?, ?)`,
+  );
+  const enqueueEvent = db.prepare(
+    `INSERT INTO event_outbox (eventId, threadId, eventType, aggregateId, payload, delivered)
+     VALUES (?, ?, ?, ?, ?, 0)`,
+  );
+  const committedEvent = (
+    bot: Bot,
+    type: "routine.proposed" | "routine.proposal.resolved",
+    proposal: RoutineProposal,
+  ): RuntimeEvent => ({
+    eventId: newEventId(),
+    provider: bot.engine,
+    providerInstanceId: bot.id,
+    threadId: bot.id,
+    createdAt: type === "routine.proposal.resolved" ? proposal.decidedAt! : proposal.createdAt,
+    type,
+    proposal: proposal as RoutineProposal & { status: "approved" | "rejected"; decidedAt: string },
+  });
+  const persistOutboxEvent = (event: RuntimeEvent, aggregateId: string): void => {
+    const payload = JSON.stringify(event);
+    insertCanonicalEvent.run(event.eventId, event.threadId, payload);
+    enqueueEvent.run(event.eventId, event.threadId, event.type, aggregateId, payload);
+  };
 
   return {
     createBot(input) {
@@ -369,20 +433,31 @@ export function openStore(dataDir: string): Store {
       return db.prepare(`DELETE FROM bots WHERE id = ?`).run(id).changes > 0;
     },
     appendEvent(threadId, event) {
+      insertCanonicalEvent.run(event.eventId, threadId, JSON.stringify(event));
+      const ids = idsForThread(threadId);
+      if (ids.has(event.eventId)) return;
       appendFileSync(threadPath(threadId), JSON.stringify(event) + "\n");
+      ids.add(event.eventId);
     },
     readThread(threadId) {
-      let raw: string;
+      const byId = new Map<string, RuntimeEvent>();
       try {
-        raw = readFileSync(threadPath(threadId), "utf8");
+        const raw = readFileSync(threadPath(threadId), "utf8");
+        for (const line of raw.split("\n").filter(Boolean)) {
+          const event = JSON.parse(line) as RuntimeEvent;
+          byId.set(event.eventId, event);
+        }
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw err;
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
-      return raw
-        .split("\n")
-        .filter((line) => line.length > 0)
-        .map((line) => JSON.parse(line) as RuntimeEvent);
+      const rows = db.prepare(`SELECT payload FROM thread_events WHERE threadId = ?`).all(threadId) as Array<{ payload: string }>;
+      for (const row of rows) {
+        const event = JSON.parse(row.payload) as RuntimeEvent;
+        byId.set(event.eventId, event);
+      }
+      return [...byId.values()].sort(
+        (left, right) => left.createdAt.localeCompare(right.createdAt) || left.eventId.localeCompare(right.eventId),
+      );
     },
     createRoutine(input) {
       const routine: Routine = {
@@ -417,31 +492,36 @@ export function openStore(dataDir: string): Store {
       db.prepare(`DELETE FROM routines WHERE id = ?`).run(id);
     },
     createRoutineProposal(input) {
-      if (!this.getBot(input.botId)) throw new Error(`bot not found: ${input.botId}`);
-      const proposal: RoutineProposal = {
-        id: newId(),
-        botId: input.botId,
-        operation: input.operation,
-        targetRoutineId: input.targetRoutineId,
-        prompt: input.prompt,
-        intervalMs: input.intervalMs,
-        reason: input.reason,
-        status: "pending",
-        createdAt: new Date().toISOString(),
-      };
-      db.prepare(
-        `INSERT INTO routine_proposals
-          (id, botId, operation, targetRoutineId, prompt, intervalMs, reason, status, createdAt, decidedAt)
-         VALUES (@id, @botId, @operation, @targetRoutineId, @prompt, @intervalMs, @reason, @status, @createdAt, @decidedAt)`,
-      ).run({
-        ...proposal,
-        targetRoutineId: proposal.targetRoutineId ?? null,
-        prompt: proposal.prompt ?? null,
-        intervalMs: proposal.intervalMs ?? null,
-        reason: proposal.reason ?? null,
-        decidedAt: null,
-      });
-      return proposal;
+      const bot = this.getBot(input.botId);
+      if (!bot) throw new Error(`bot not found: ${input.botId}`);
+      return db.transaction((): CommittedRoutineProposal => {
+        const proposal: RoutineProposal = {
+          id: newId(),
+          botId: input.botId,
+          operation: input.operation,
+          targetRoutineId: input.targetRoutineId,
+          prompt: input.prompt,
+          intervalMs: input.intervalMs,
+          reason: input.reason,
+          status: "pending",
+          createdAt: new Date().toISOString(),
+        };
+        db.prepare(
+          `INSERT INTO routine_proposals
+            (id, botId, operation, targetRoutineId, prompt, intervalMs, reason, status, createdAt, decidedAt)
+           VALUES (@id, @botId, @operation, @targetRoutineId, @prompt, @intervalMs, @reason, @status, @createdAt, @decidedAt)`,
+        ).run({
+          ...proposal,
+          targetRoutineId: proposal.targetRoutineId ?? null,
+          prompt: proposal.prompt ?? null,
+          intervalMs: proposal.intervalMs ?? null,
+          reason: proposal.reason ?? null,
+          decidedAt: null,
+        });
+        const event = committedEvent(bot, "routine.proposed", proposal);
+        persistOutboxEvent(event, proposal.id);
+        return { ...proposal, proposal, event };
+      })();
     },
     listRoutineProposals(botId) {
       return (db.prepare(`SELECT * FROM routine_proposals WHERE botId = ? ORDER BY createdAt, id`).all(botId) as RoutineProposalRow[])
@@ -461,7 +541,13 @@ export function openStore(dataDir: string): Store {
         if (!row) throw new Error("routine proposal not found");
         const proposal = rowToRoutineProposal(row);
         if (proposal.status !== "pending") {
-          if (proposal.status === decision) return { proposal, replayed: true };
+          if (proposal.status === decision) {
+            const eventRow = db.prepare(
+              `SELECT payload FROM event_outbox WHERE aggregateId = ? AND eventType = 'routine.proposal.resolved'`,
+            ).get(proposal.id) as { payload: string } | undefined;
+            if (!eventRow) throw new Error("routine proposal resolution event not found");
+            return { proposal, event: JSON.parse(eventRow.payload) as RuntimeEvent, replayed: true };
+          }
           throw new Error("routine proposal decision conflicts with its existing status");
         }
 
@@ -490,8 +576,19 @@ export function openStore(dataDir: string): Store {
         const decidedAt = new Date().toISOString();
         db.prepare(`UPDATE routine_proposals SET status = ?, decidedAt = ? WHERE id = ? AND status = 'pending'`)
           .run(decision, decidedAt, id);
-        return { proposal: { ...proposal, status: decision, decidedAt }, replayed: false };
+        const resolved = { ...proposal, status: decision, decidedAt };
+        const bot = this.getBot(botId)!;
+        const event = committedEvent(bot, "routine.proposal.resolved", resolved);
+        persistOutboxEvent(event, proposal.id);
+        return { proposal: resolved, event, replayed: false };
       })();
+    },
+    pendingOutboxEvents() {
+      return (db.prepare(`SELECT payload FROM event_outbox WHERE delivered = 0 ORDER BY rowid`).all() as Array<{ payload: string }>)
+        .map((row) => JSON.parse(row.payload) as RuntimeEvent);
+    },
+    markOutboxDelivered(eventId) {
+      db.prepare(`UPDATE event_outbox SET delivered = 1 WHERE eventId = ?`).run(eventId);
     },
     dueRoutines(now) {
       return db

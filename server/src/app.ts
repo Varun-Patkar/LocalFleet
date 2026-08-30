@@ -304,6 +304,17 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       internalTools?.capabilities.revokeBot(e.threadId);
     }
   });
+  const publishOutboxEvent = (event: RuntimeEvent): void => {
+    bus.emit(event);
+    store.markOutboxDelivered(event.eventId);
+  };
+  for (const event of store.pendingOutboxEvents()) {
+    try {
+      publishOutboxEvent(event);
+    } catch {
+      // Keep the row pending. A later startup or same-decision replay repairs it.
+    }
+  }
   app.addHook("onClose", async () => internalTools?.capabilities.revokeAll());
 
   // Serve the built supervisor web bundle at / when it has been produced.
@@ -392,7 +403,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           if (operation === "update" && suppliedPrompt === undefined && suppliedIntervalMs === undefined) {
             throw badRequest("an update must supply prompt or intervalMinutes");
           }
-          const proposal = store.createRoutineProposal({
+          const committed = store.createRoutineProposal({
             botId,
             operation,
             targetRoutineId,
@@ -400,17 +411,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             intervalMs: suppliedIntervalMs ?? target?.intervalMs,
             reason: boundedString(req.body.reason, "reason", MAX_ROUTINE_REASON_BYTES, false),
           });
-          const event: RuntimeEvent = {
-            eventId: newEventId(),
-            provider: bot.engine,
-            providerInstanceId: botId,
-            threadId: botId,
-            createdAt: new Date().toISOString(),
-            type: "routine.proposed",
-            proposal,
-          };
-          bus.emit(event);
-          return { proposal };
+          publishOutboxEvent(committed.event);
+          return { proposal: committed.proposal };
         } catch (error) {
           if ((error as { statusCode?: number }).statusCode === 400) {
             return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
@@ -542,21 +544,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         proposalId,
         req.body.decision === "approve" ? "approved" : "rejected",
       );
-      if (!result.replayed) {
-        const event: RuntimeEvent = {
-          eventId: newEventId(),
-          provider: bot.engine,
-          providerInstanceId: botId,
-          threadId: botId,
-          createdAt: result.proposal.decidedAt!,
-          type: "routine.proposal.resolved",
-          proposal: result.proposal as typeof result.proposal & {
-            status: "approved" | "rejected";
-            decidedAt: string;
-          },
-        };
-        bus.emit(event);
-      }
+      publishOutboxEvent(result.event);
       return result;
     } catch (error) {
       if (error instanceof Error && error.message.includes("conflicts")) {

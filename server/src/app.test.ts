@@ -854,3 +854,77 @@ test("routine mutations and proposal decisions require renderer authority, not a
   expect(decided.statusCode).toBe(200);
   expect(decided.json().proposal.status).toBe("rejected");
 });
+
+test("buildApp reconciles a committed pending outbox event without duplicate transcript entries", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lf-outbox-"));
+  tempDirs.push(dir);
+  const store = openStore(dir);
+  const bot = store.createBot({ name: "Planner", engine: "fake" });
+  const committed = store.createRoutineProposal({
+    botId: bot.id,
+    operation: "create",
+    prompt: "Survive crash",
+    intervalMs: 60_000,
+  });
+  const bus = new EventBus();
+  const emit = vi.spyOn(bus, "emit");
+  const registry = new Registry(bus);
+  registry.register(fakeDriver);
+  const app = buildApp({ store, registry, bus, config: openConfigStore(dir) });
+  cleanups.push(async () => { await app.close(); store.close(); });
+
+  expect(emit).toHaveBeenCalledWith(committed.event);
+  expect(store.pendingOutboxEvents()).toEqual([]);
+  expect(store.readThread(bot.id).filter((event) => event.eventId === committed.event.eventId)).toHaveLength(1);
+
+  store.appendEvent(bot.id, committed.event);
+  expect(store.readThread(bot.id).filter((event) => event.eventId === committed.event.eventId)).toHaveLength(1);
+});
+
+test("an NDJSON append failure leaves the committed proposal pending for lossless reconciliation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lf-outbox-failure-"));
+  tempDirs.push(dir);
+  const store = openStore(dir);
+  const bot = store.createBot({ name: "Planner", engine: "fake" });
+  const firstBus = new EventBus();
+  const registry = new Registry(firstBus);
+  registry.register(fakeDriver);
+  const capabilities = new BotCapabilityAuthority();
+  const failingStore = Object.create(store) as typeof store;
+  let injected = false;
+  failingStore.appendEvent = (threadId, event) => {
+    if (!injected && event.type === "routine.proposed") {
+      injected = true;
+      throw new Error("injected append failure");
+    }
+    store.appendEvent(threadId, event);
+  };
+  const internalTools = {
+    capabilities,
+    baseUrl: "http://127.0.0.1:8799",
+    command: process.execPath,
+    args: ["D:/absolute/internal-tools-mcp.mjs"],
+  };
+  const firstApp = buildApp({ store: failingStore, registry, bus: firstBus, config: openConfigStore(dir), internalTools });
+  const token = capabilities.mint(bot.id);
+
+  const failed = await firstApp.inject({
+    method: "POST",
+    url: "/internal/routine-proposals",
+    headers: internalHeaders(token),
+    payload: { operation: "create", prompt: "Durable", intervalMinutes: 1 },
+  });
+  expect(failed.statusCode).toBe(500);
+  expect(store.listRoutineProposals(bot.id)).toHaveLength(1);
+  expect(store.pendingOutboxEvents()).toHaveLength(1);
+  await firstApp.close();
+
+  const secondBus = new EventBus();
+  const replay = vi.spyOn(secondBus, "emit");
+  const secondApp = buildApp({ store, registry: new Registry(secondBus), bus: secondBus, config: openConfigStore(dir) });
+  cleanups.push(async () => { await secondApp.close(); store.close(); });
+  const event = replay.mock.calls.find(([candidate]) => candidate.type === "routine.proposed")?.[0];
+  expect(event).toBeDefined();
+  expect(store.pendingOutboxEvents()).toEqual([]);
+  expect(store.readThread(bot.id).filter((candidate) => candidate.eventId === event!.eventId)).toHaveLength(1);
+});
