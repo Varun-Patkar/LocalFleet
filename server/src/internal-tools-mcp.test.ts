@@ -116,3 +116,46 @@ test("spawned proxy serves MCP over clean newline JSON-RPC and encodes HTTP fail
     },
   ]);
 });
+
+test("spawned proxy negotiates the fixed protocol and survives malformed or out-of-order messages cleanly", async () => {
+  const proxyPath = fileURLToPath(new URL("./internal-tools-mcp.mjs", import.meta.url));
+  const child = spawn(process.execPath, [proxyPath], {
+    env: {
+      ...process.env,
+      LOCALFLEET_INTERNAL_BASE_URL: "http://127.0.0.1:1",
+      LOCALFLEET_INTERNAL_TOKEN: "scoped-token",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  children.push(child);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })}\n`);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: [] })}\n`);
+  child.stdin.write(`${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "initialize",
+    params: { protocolVersion: "2099-01-01", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+  })}\n`);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/unknown", params: {} })}\n`);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} })}\n`);
+  child.stdin.write("{malformed\n");
+  child.stdin.end();
+
+  expect(await waitForExit(child)).toBe(0);
+  expect(stderr).toBe("");
+  const messages = stdout.trim().split("\n").map((line) => JSON.parse(line));
+  expect(messages).toHaveLength(5);
+  expect(messages[0]).toMatchObject({ id: 1, error: { code: -32002, message: "Server not initialized" } });
+  expect(messages[1]).toMatchObject({ id: 2, error: { code: -32602, message: "Invalid params" } });
+  expect(messages[2]).toMatchObject({ id: 3, result: { protocolVersion: "2024-11-05" } });
+  expect(messages[3]).toMatchObject({ id: 4, result: { tools: expect.any(Array) } });
+  expect(messages[4]).toMatchObject({ id: null, error: { code: -32700, message: "Parse error" } });
+});

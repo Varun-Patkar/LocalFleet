@@ -3,6 +3,8 @@ import { createInterface } from "node:readline";
 const baseUrl = process.env.LOCALFLEET_INTERNAL_BASE_URL ?? "";
 const token = process.env.LOCALFLEET_INTERNAL_TOKEN ?? "";
 const protocolVersion = "2024-11-05";
+let initializeAccepted = false;
+let initialized = false;
 
 const tools = [
   {
@@ -163,17 +165,41 @@ async function handle(message) {
   if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
     return { jsonrpc: "2.0", id: message?.id ?? null, error: { code: -32600, message: "Invalid Request" } };
   }
-  if (message.method === "notifications/initialized" || message.id === undefined) return undefined;
+  if (message.id === undefined) {
+    if (message.method === "notifications/initialized" && initializeAccepted) initialized = true;
+    return undefined;
+  }
   if (message.method === "initialize") {
+    const params = message.params;
+    if (
+      !params
+      || typeof params !== "object"
+      || Array.isArray(params)
+      || typeof params.protocolVersion !== "string"
+      || !params.capabilities
+      || typeof params.capabilities !== "object"
+      || Array.isArray(params.capabilities)
+      || !params.clientInfo
+      || typeof params.clientInfo !== "object"
+      || Array.isArray(params.clientInfo)
+      || typeof params.clientInfo.name !== "string"
+      || typeof params.clientInfo.version !== "string"
+    ) {
+      return { jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "Invalid params" } };
+    }
+    initializeAccepted = true;
     return {
       jsonrpc: "2.0",
       id: message.id,
       result: {
-        protocolVersion: message.params?.protocolVersion ?? protocolVersion,
+        protocolVersion,
         capabilities: { tools: {} },
         serverInfo: { name: "localfleet-internal", version: "1.0.0" },
       },
     };
+  }
+  if ((message.method === "tools/list" || message.method === "tools/call") && !initialized) {
+    return { jsonrpc: "2.0", id: message.id, error: { code: -32002, message: "Server not initialized" } };
   }
   if (message.method === "tools/list") {
     return { jsonrpc: "2.0", id: message.id, result: { tools } };
@@ -195,7 +221,6 @@ for await (const line of input) {
     const response = await handle(JSON.parse(line));
     if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
   }
 }
