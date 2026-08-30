@@ -35,6 +35,9 @@ export type RuntimeEvent = RuntimeEventBase &
   (
     | { type: "session.started"; sessionId: string | null; model?: string | null }
     | { type: "session.exited"; reason?: string }
+    // How a ghcp turn reached the model: "acp" is the #3889 workaround (live
+    // session over --acp); "cli" is the stateless `copilot -p` fallback.
+    | { type: "turn.transport"; transport: "acp" | "cli" }
     | { type: "turn.started" }
     | {
         type: "turn.retrying";
@@ -59,7 +62,14 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "item.started"; itemType: "tool" | "reasoning"; title?: string }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
     | { type: "item.completed"; itemType: "tool"; ok: boolean }
-    | { type: "item.completed"; itemType: "user_text"; text: string }
+    | {
+        type: "item.completed";
+        itemType: "user_text";
+        text: string;
+        /** Images the user attached to this message, stored as blobs and
+         * fetched by id from the server; absent for text-only messages. */
+        attachments?: Array<{ id: string; mimeType: string }>;
+      }
     | { type: "item.completed"; itemType: "assistant_text"; text: string }
     | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
     | {

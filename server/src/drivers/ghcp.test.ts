@@ -78,6 +78,24 @@ test("ACP handshake then streamed assistant text", async () => {
   await inst.dispose();
 });
 
+test("the ACP path reports transport 'acp' and never spawns the -p fallback", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-acp-transport", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ argvPath }) },
+  });
+  const transports: string[] = [];
+  inst.adapter.onEvent((e) => { if (e.type === "turn.transport") transports.push(e.transport); });
+
+  await inst.adapter.sendTurn({ threadId: "g-acp-transport", text: "hello" });
+  await waitForCompletion(inst, "g-acp-transport");
+
+  expect(transports).toEqual(["acp"]);
+  const invocations = readInvocations(argvPath);
+  expect(invocations.some((argv) => argv.includes("-p"))).toBe(false);
+  await inst.dispose();
+});
+
 test("spawns ACP with model and @-prefixed MCP config", async () => {
   const argvPath = makeArgvPath();
   const inst = await ghcpDriver.create({
@@ -206,6 +224,35 @@ test("falls back to prompt mode on initialize failure before prompt streaming", 
   expect(assistantItems[0].text).toBe("fallback answer");
   expect(events.some((event) => event.type === "turn.completed" && event.ok)).toBe(true);
   expect(events.some((event) => event.type === "runtime.error")).toBe(false);
+  expect(events.some((event) => event.type === "turn.transport" && event.transport === "cli")).toBe(true);
+  expect(events.some((event) => event.type === "turn.transport" && event.transport === "acp")).toBe(false);
+  await inst.dispose();
+});
+
+test("stateless fallback replays the transcript so context is preserved", async () => {
+  const argvPath = makeArgvPath();
+  const inst = await ghcpDriver.create({
+    instanceId: "g-fallback-ctx", displayName: "G", environment: {}, enabled: true,
+    config: { command: fakeCopilotCommand({ initialize: "fail", fallbackText: "7", argvPath }) },
+  });
+
+  await inst.adapter.sendTurn({
+    threadId: "g-fallback-ctx",
+    text: "add 4 to that",
+    system: "system prompt",
+    transcript: [
+      { role: "user", text: "what is 2+3" },
+      { role: "assistant", text: "5" },
+    ],
+  });
+  await waitForCompletion(inst, "g-fallback-ctx");
+
+  const invocations = readInvocations(argvPath);
+  const promptArg = invocations[1][invocations[1].indexOf("-p") + 1];
+  expect(promptArg).toContain("system prompt");
+  expect(promptArg).toContain("User: what is 2+3");
+  expect(promptArg).toContain("Assistant: 5");
+  expect(promptArg).toContain("User: add 4 to that");
   await inst.dispose();
 });
 

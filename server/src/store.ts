@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newEventId, newId, type RuntimeEvent } from "@localfleet/shared";
 import { normalizeBotName } from "./bot-name.ts";
@@ -61,6 +61,8 @@ export interface Store {
   deleteBot(id: string): boolean;
   appendEvent(threadId: string, event: RuntimeEvent): void;
   readThread(threadId: string): RuntimeEvent[];
+  putAttachment(input: { bytes: Buffer; mimeType: string }): { id: string; mimeType: string };
+  getAttachment(id: string): { bytes: Buffer; mimeType: string } | undefined;
   createRoutine(input: { botId: string; prompt: string; intervalMs: number }): Routine;
   listRoutines(botId: string): Routine[];
   updateRoutine(botId: string, id: string, patch: { prompt?: string; intervalMs?: number }): Routine;
@@ -189,6 +191,8 @@ function ensureBotColumn(db: Database.Database, column: "pinned" | "unread" | "h
 export function openStore(dataDir: string): Store {
   const threadsDir = join(dataDir, "threads");
   mkdirSync(threadsDir, { recursive: true });
+  const attachmentsDir = join(dataDir, "attachments");
+  mkdirSync(attachmentsDir, { recursive: true });
   const db = new Database(join(dataDir, "store.sqlite"));
   db.pragma("foreign_keys = ON");
   db.pragma("journal_mode = WAL");
@@ -292,6 +296,13 @@ export function openStore(dataDir: string): Store {
       aggregateId TEXT NOT NULL,
       payload TEXT NOT NULL,
       delivered INTEGER NOT NULL DEFAULT 0
+    )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS attachments (
+      id TEXT PRIMARY KEY,
+      mimeType TEXT NOT NULL,
+      createdAt TEXT NOT NULL
     )`,
   );
 
@@ -458,6 +469,28 @@ export function openStore(dataDir: string): Store {
       return [...byId.values()].sort(
         (left, right) => left.createdAt.localeCompare(right.createdAt) || left.eventId.localeCompare(right.eventId),
       );
+    },
+    putAttachment({ bytes, mimeType }) {
+      const id = newId();
+      writeFileSync(join(attachmentsDir, id), bytes);
+      db.prepare(`INSERT INTO attachments (id, mimeType, createdAt) VALUES (?, ?, ?)`).run(
+        id,
+        mimeType,
+        new Date().toISOString(),
+      );
+      return { id, mimeType };
+    },
+    getAttachment(id) {
+      const row = db.prepare(`SELECT mimeType FROM attachments WHERE id = ?`).get(id) as
+        | { mimeType: string }
+        | undefined;
+      if (!row) return undefined;
+      try {
+        return { bytes: readFileSync(join(attachmentsDir, id)), mimeType: row.mimeType };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw err;
+      }
     },
     createRoutine(input) {
       const routine: Routine = {

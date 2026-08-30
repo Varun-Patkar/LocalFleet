@@ -62,6 +62,9 @@ export interface SendTurnInput {
   resumeCursor?: unknown;
   /** Prior turns for transcript-replay providers (API-backed drivers). */
   transcript?: Array<{ role: "user" | "assistant"; text: string }>;
+  /** Images attached to THIS user message, as base64 payloads. Only drivers
+   * whose selected model is vision-capable receive these. */
+  images?: Array<{ mimeType: string; dataBase64: string }>;
   /** Internal system layer composed by the server for this turn. API clients
    * never populate this field; adapters only consume the server-owned result. */
   system?: string;

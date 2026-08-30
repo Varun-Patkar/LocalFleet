@@ -9,8 +9,8 @@
     "typecheck": "tsc -b",
     "build:web": "pnpm --filter @localfleet/web build",
     "gen:favicon": "node ./scripts/gen-favicon-png.mjs",
-    "dev:server": "pnpm --filter @localfleet/server dev",
-    "dev:web": "pnpm --filter @localfleet/web dev",
+    "verify:acp": "tsx ./scripts/verify-acp.ts",
+    "dev:server": "pnpm --filter @localfleet/server dev",    "dev:web": "pnpm --filter @localfleet/web dev",
     "start": "pnpm --filter @localfleet/supervisor start",
     "start:detached": "node ./scripts/start-localfleet.mjs"
   },

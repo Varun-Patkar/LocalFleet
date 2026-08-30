@@ -70,6 +70,21 @@ function buildPromptText(turn: SendTurnInput): string {
   return turn.system ? `${turn.system}\n\n${turn.text}` : turn.text;
 }
 
+/** Prompt for the stateless `-p` fallback: no ACP session means the CLI keeps
+ * no memory, so prior turns must be replayed inline or context is lost. With no
+ * history this is exactly `buildPromptText` so single-shot prompts are unchanged. */
+function buildFallbackPrompt(turn: SendTurnInput): string {
+  if (!turn.transcript?.length) return buildPromptText(turn);
+  const history = turn.transcript
+    .map((m) => `${m.role === "assistant" ? "Assistant" : "User"}: ${m.text}`)
+    .join("\n\n");
+  const parts: string[] = [];
+  if (turn.system) parts.push(turn.system);
+  parts.push(`Conversation so far:\n${history}`);
+  parts.push(`User: ${turn.text}`);
+  return parts.join("\n\n");
+}
+
 function acpInvocation(
   config: GhcpConfig,
   turn: SendTurnInput,
@@ -126,7 +141,7 @@ async function runPromptFallback(
   environment: Record<string, string>,
   turn: SendTurnInput,
 ): Promise<string> {
-  const { cmd, args } = promptFallbackInvocation(config, buildPromptText(turn));
+  const { cmd, args } = promptFallbackInvocation(config, buildFallbackPrompt(turn));
   return await new Promise<string>((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd: turn.cwd ?? homedir(),
@@ -428,9 +443,9 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
       return clientReady;
     };
 
-    const ensureSession = async (c: AcpClient, turn: SendTurnInput): Promise<string> => {
+    const ensureSession = async (c: AcpClient, turn: SendTurnInput): Promise<{ sessionId: string; created: boolean }> => {
       const existing = threadSessions.get(turn.threadId);
-      if (existing) return existing;
+      if (existing) return { sessionId: existing, created: false };
       const result = await c.request("session/new", { cwd: turn.cwd ?? homedir(), mcpServers: [] }, NEW_SESSION_TIMEOUT);
       const sessionId = typeof result?.sessionId === "string" ? result.sessionId : null;
       if (!sessionId) throw new Error("session/new returned no sessionId");
@@ -445,7 +460,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
           model: turn.model ?? null,
         });
       }
-      return sessionId;
+      return { sessionId, created: true };
     };
 
     /** True while `turnId` is still the thread's live turn — false once the
@@ -476,14 +491,22 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
         let canFallback = true;
         try {
           const c = await ensureClient(turn);
-          const sessionId = await ensureSession(c, turn);
+          const { sessionId, created } = await ensureSession(c, turn);
           if (!isCurrent(threadId, turnId)) return;
           active.set(threadId, { turnId, sessionId });
           canFallback = false;
-          const text = buildPromptText(turn);
+          // The #3889 workaround is live: this turn goes over the ACP session.
+          emit({ ...base(threadId, turnId), type: "turn.transport", transport: "acp" });
+          // A brand-new session has no memory of prior turns, so replay them;
+          // an existing session already holds the history server-side.
+          const text = created ? buildFallbackPrompt(turn) : buildPromptText(turn);
+          const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
+          for (const img of turn.images ?? []) {
+            prompt.push({ type: "image", mimeType: img.mimeType, data: img.dataBase64 });
+          }
           const result = await c.request("session/prompt", {
             sessionId,
-            prompt: [{ type: "text", text }],
+            prompt,
           });
           const reason = result?.stopReason;
           completeTurn(threadId, turnId, {
@@ -506,6 +529,8 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
             return;
           }
           try {
+            // ACP setup failed — fall back to the stateless `copilot -p` path.
+            emit({ ...base(threadId, turnId), type: "turn.transport", transport: "cli" });
             const text = await runPromptFallback(config, input.environment, turn);
             disposeClient();
             if (!isCurrent(threadId, turnId)) return;

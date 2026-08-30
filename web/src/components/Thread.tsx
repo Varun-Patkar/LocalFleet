@@ -24,8 +24,8 @@ function isAbsoluteHttpUrl(href: string | undefined): href is string {
 // A rendered transcript row: an assistant bubble, a tool activity chip, or an
 // open permission/question request awaiting a decision.
 type Row =
-  | { kind: "user"; id: string; text: string }
-  | { kind: "assistant"; id: string; text: string }
+  | { kind: "user"; id: string; text: string; attachments?: Array<{ id: string; mimeType: string }> }
+  | { kind: "assistant"; id: string; text: string; transport?: "acp" | "cli" }
   | { kind: "tool"; id: string; title: string }
   | { kind: "request"; id: string; req: PermissionRequest }
   | { kind: "proposal"; id: string; proposal: RoutineProposalEventDetails };
@@ -39,9 +39,10 @@ export function toRows(events: RuntimeEvent[]): {
   awaitingAssistant: boolean;
 } {
   const rows: Row[] = [];
-  let current: { kind: "assistant"; id: string; text: string } | null = null;
+  let current: { kind: "assistant"; id: string; text: string; transport?: "acp" | "cli" } | null = null;
   let turnOpen = false;
   let assistantContentSeen = false;
+  let currentTransport: "acp" | "cli" | undefined;
   const resolved = new Set<string>();
   const latestProposals = new Map<string, RoutineProposalEventDetails>();
   const renderedProposals = new Set<string>();
@@ -59,6 +60,10 @@ export function toRows(events: RuntimeEvent[]): {
         current = null;
         turnOpen = true;
         assistantContentSeen = false;
+        currentTransport = undefined;
+        break;
+      case "turn.transport":
+        currentTransport = e.transport;
         break;
       case "turn.completed":
         turnOpen = false;
@@ -104,7 +109,7 @@ export function toRows(events: RuntimeEvent[]): {
       case "content.delta":
         if (e.streamKind === "assistant_text") {
           if (!current) {
-            current = { kind: "assistant", id: e.itemId ?? e.eventId, text: "" };
+            current = { kind: "assistant", id: e.itemId ?? e.eventId, text: "", transport: currentTransport };
             rows.push(current);
           }
           current.text += e.delta;
@@ -114,13 +119,13 @@ export function toRows(events: RuntimeEvent[]): {
       case "item.completed":
         if (e.itemType === "user_text") {
           current = null;
-          rows.push({ kind: "user", id: e.itemId ?? e.eventId, text: e.text });
+          rows.push({ kind: "user", id: e.itemId ?? e.eventId, text: e.text, ...(e.attachments ? { attachments: e.attachments } : {}) });
           break;
         }
         if (e.itemType === "assistant_text") {
           assistantContentSeen = true;
           if (current) current.text = e.text;
-          else rows.push({ kind: "assistant", id: e.itemId ?? e.eventId, text: e.text });
+          else rows.push({ kind: "assistant", id: e.itemId ?? e.eventId, text: e.text, transport: currentTransport });
           current = null;
         }
         break;
@@ -133,6 +138,17 @@ export function toRows(events: RuntimeEvent[]): {
     streamingRowId: turnOpen && current ? current.id : null,
     awaitingAssistant: turnOpen && !assistantContentSeen,
   };
+}
+
+/** True while a turn is open (started, not yet completed) — the composer uses
+ * this to switch Enter into steer/queue while the model is generating. */
+export function isThreadGenerating(events: RuntimeEvent[]): boolean {
+  let turnOpen = false;
+  for (const e of events) {
+    if (e.type === "turn.started") turnOpen = true;
+    else if (e.type === "turn.completed" || e.type === "runtime.error") turnOpen = false;
+  }
+  return turnOpen;
 }
 
 export function Thread({ botId, events }: ThreadProps) {
@@ -208,9 +224,35 @@ export function Thread({ botId, events }: ThreadProps) {
                       <span className="visually-hidden">Streaming response</span>
                     </span>
                   )}
+                  {row.kind === "assistant" && row.transport ? (
+                    <span
+                      className={`transport-badge transport-${row.transport}`}
+                      title={
+                        row.transport === "acp"
+                          ? "Delivered over the ACP session (the #3889 workaround is active)"
+                          : "Delivered via the stateless `copilot -p` fallback — ACP workaround inactive"
+                      }
+                    >
+                      {row.transport === "acp" ? "ACP" : "-p fallback"}
+                    </span>
+                  ) : null}
                 </div>
               ) : (
-                <span className="bubble-text">{row.text}</span>
+                <span className="bubble-text">
+                  {row.kind === "user" && row.attachments && row.attachments.length > 0 ? (
+                    <span className="bubble-attachments">
+                      {row.attachments.map((a) => (
+                        <img
+                          key={a.id}
+                          className="bubble-attachment"
+                          src={`/attachments/${a.id}`}
+                          alt="attachment"
+                        />
+                      ))}
+                    </span>
+                  ) : null}
+                  {row.text}
+                </span>
               )}
             </div>
           </div>

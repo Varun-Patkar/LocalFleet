@@ -149,6 +149,34 @@ test("never renders assistant Markdown images as auto-fetching image elements", 
   expect(screen.getByText("[Image: tracking pixel]")).toBeInTheDocument();
 });
 
+test("labels an assistant reply with its ghcp transport", () => {
+  const { rerender } = render(
+    <Thread
+      botId="b1"
+      events={[
+        { ...base, eventId: "s", type: "turn.started" } as any,
+        { ...base, eventId: "tp", type: "turn.transport", transport: "acp" } as any,
+        { ...base, eventId: "a", type: "item.completed", itemType: "assistant_text", text: "pong" } as any,
+        { ...base, eventId: "c", type: "turn.completed", ok: true } as any,
+      ]}
+    />,
+  );
+  expect(screen.getByText("ACP")).toBeInTheDocument();
+
+  rerender(
+    <Thread
+      botId="b1"
+      events={[
+        { ...base, eventId: "s2", type: "turn.started" } as any,
+        { ...base, eventId: "tp2", type: "turn.transport", transport: "cli" } as any,
+        { ...base, eventId: "a2", type: "item.completed", itemType: "assistant_text", text: "pong" } as any,
+        { ...base, eventId: "c2", type: "turn.completed", ok: true } as any,
+      ]}
+    />,
+  );
+  expect(screen.getByText("-p fallback")).toBeInTheDocument();
+});
+
 test.each([
   ["relative", "docs/readme"],
   ["root relative", "/settings"],

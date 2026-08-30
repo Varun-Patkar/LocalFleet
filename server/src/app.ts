@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeEvent } from "@localfleet/shared";
-import { newEventId } from "@localfleet/shared";
+import { newEventId, modelSupportsVision } from "@localfleet/shared";
 import {
   type ConfigPatch,
   type ConfigStore,
@@ -28,6 +28,9 @@ export interface InternalToolsConfig {
 }
 
 export const INTERNAL_TOOLS_PROXY_PATH = fileURLToPath(new URL("./internal-tools-mcp.mjs", import.meta.url));
+
+/** Upper bound for a single pasted/uploaded image, before base64 expansion. */
+export const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024;
 
 export interface AppDeps {
   store: Store;
@@ -209,16 +212,47 @@ function changedEngineKinds(current: ReturnType<ConfigStore["read"]>, patch: Con
   return changed;
 }
 
+/** Flatten a thread's completed user/assistant items into the transcript the
+ * drivers replay. Read BEFORE the current user event is emitted so the live
+ * message is not duplicated into its own history. */
+export function buildTranscript(
+  events: RuntimeEvent[],
+): Array<{ role: "user" | "assistant"; text: string }> {
+  const transcript: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const e of events) {
+    if (e.type !== "item.completed") continue;
+    if (e.itemType === "user_text") transcript.push({ role: "user", text: e.text });
+    else if (e.itemType === "assistant_text") transcript.push({ role: "assistant", text: e.text });
+  }
+  return transcript;
+}
+
 // Runs a single turn for a bot; shared by the HTTP route and the routine scheduler.
 export async function runTurn(
   deps: Pick<AppDeps, "store" | "registry" | "bus" | "containers" | "internalTools">,
   botId: string,
   text: string,
+  attachmentIds: string[] = [],
 ): Promise<{ turnId: string }> {
   const { store, registry, bus, containers, internalTools } = deps;
   const bot = store.getBot(botId);
   if (!bot) throw new Error(`bot not found: ${botId}`);
   const instance = await registry.ensureInstance(bot.engine, botId);
+  // Snapshot prior turns before the current user event lands in the log.
+  const transcript = buildTranscript(store.readThread(botId));
+  // Load attachments only for vision-capable models; a text model must never
+  // be handed image bytes it will choke on.
+  const vision = modelSupportsVision(bot.model);
+  const loaded = vision
+    ? attachmentIds
+        .map((id) => ({ id, blob: store.getAttachment(id) }))
+        .filter((a): a is { id: string; blob: { bytes: Buffer; mimeType: string } } => a.blob !== undefined)
+    : [];
+  const attachments = loaded.map((a) => ({ id: a.id, mimeType: a.blob.mimeType }));
+  const images = loaded.map((a) => ({
+    mimeType: a.blob.mimeType,
+    dataBase64: a.blob.bytes.toString("base64"),
+  }));
   // Hand the bot its container "hands" only while the computer is running
   // for this bot, the human hasn't taken the wheel, AND the selected adapter
   // can actually mount the local computer MCP integration.
@@ -253,12 +287,15 @@ export async function runTurn(
     type: "item.completed",
     itemType: "user_text",
     text,
+    ...(attachments.length ? { attachments } : {}),
   };
   bus.emit(userEvent);
   try {
     const result = await instance.adapter.sendTurn({
       threadId: botId,
       text,
+      ...(transcript.length ? { transcript } : {}),
+      ...(images.length ? { images } : {}),
       system: composeBotIdentity({
         displayName: bot.name,
         memory: store.botMemory(botId),
@@ -290,8 +327,35 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   };
 
   // Persist every runtime event to its thread transcript exactly once.
+  // Also track which threads have a live turn so `/steer` can interrupt the
+  // running turn and wait for it to settle before resending.
+  const activeTurns = new Set<string>();
+  const idleWaiters = new Map<string, Array<() => void>>();
+  const wakeIdle = (threadId: string): void => {
+    const waiters = idleWaiters.get(threadId);
+    if (!waiters) return;
+    idleWaiters.delete(threadId);
+    for (const wake of waiters) wake();
+  };
+  const waitForIdle = (threadId: string, timeoutMs = 15_000): Promise<void> => {
+    if (!activeTurns.has(threadId)) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(), timeoutMs);
+      const list = idleWaiters.get(threadId) ?? [];
+      list.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      idleWaiters.set(threadId, list);
+    });
+  };
   bus.subscribe((e) => {
     store.appendEvent(e.threadId, e);
+    if (e.type === "turn.started") activeTurns.add(e.threadId);
+    if (e.type === "turn.completed") {
+      activeTurns.delete(e.threadId);
+      wakeIdle(e.threadId);
+    }
     if (e.type === "turn.completed" || e.type === "runtime.error") {
       internalTools?.capabilities.revokeBot(e.threadId);
     }
@@ -556,12 +620,55 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     });
   });
 
-  app.post<{ Params: { botId: string }; Body: { text: string } }>(
+  app.post<{ Params: { botId: string }; Body: { text: string; attachmentIds?: string[] } }>(
     "/threads/:botId/turns",
     async (req, reply) => {
       const botId = req.params.botId;
       if (!store.getBot(botId)) return reply.code(404).send({ error: "bot not found" });
-      return runTurn({ store, registry, bus, containers, internalTools }, botId, req.body.text);
+      return runTurn({ store, registry, bus, containers, internalTools }, botId, req.body.text, req.body.attachmentIds);
+    },
+  );
+
+  // Store a pasted/uploaded image as a blob and return its id. The composer
+  // uploads first, then references the id when it sends the turn.
+  app.post<{ Params: { botId: string }; Body: { mimeType?: string; dataBase64?: string } }>(
+    "/threads/:botId/attachments",
+    async (req, reply) => {
+      const botId = req.params.botId;
+      if (!store.getBot(botId)) return reply.code(404).send({ error: "bot not found" });
+      const mimeType = req.body.mimeType;
+      const dataBase64 = req.body.dataBase64;
+      if (!mimeType || !mimeType.startsWith("image/") || typeof dataBase64 !== "string" || dataBase64.length === 0) {
+        return reply.code(400).send({ error: "expected an image mimeType and base64 data" });
+      }
+      const bytes = Buffer.from(dataBase64, "base64");
+      if (bytes.length === 0 || bytes.length > MAX_ATTACHMENT_BYTES) {
+        return reply.code(400).send({ error: "image is empty or exceeds the size limit" });
+      }
+      return store.putAttachment({ bytes, mimeType });
+    },
+  );
+
+  app.get<{ Params: { id: string } }>("/attachments/:id", async (req, reply) => {
+    const blob = store.getAttachment(req.params.id);
+    if (!blob) return reply.code(404).send({ error: "attachment not found" });
+    return reply.header("Content-Type", blob.mimeType).send(blob.bytes);
+  });
+
+  // Steer: interrupt the live turn (if any), wait for it to settle, then send
+  // the new message as a fresh turn. Prior turns are replayed as transcript, so
+  // context — including the interrupted answer — is preserved.
+  app.post<{ Params: { botId: string }; Body: { text: string; attachmentIds?: string[] } }>(
+    "/threads/:botId/steer",
+    async (req, reply) => {
+      const botId = req.params.botId;
+      if (!store.getBot(botId)) return reply.code(404).send({ error: "bot not found" });
+      const instance = registry.getInstance(botId);
+      if (instance && activeTurns.has(botId)) {
+        await instance.adapter.interruptTurn(botId);
+        await waitForIdle(botId);
+      }
+      return runTurn({ store, registry, bus, containers, internalTools }, botId, req.body.text, req.body.attachmentIds);
     },
   );
 

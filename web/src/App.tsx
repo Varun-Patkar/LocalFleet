@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Menu, PanelRight } from "lucide-react";
 import { listBots, startComputer, setControl } from "./api.ts";
+import { modelSupportsVision } from "@localfleet/shared";
 import { useFleetStore } from "./store.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
-import { Thread } from "./components/Thread.tsx";
+import { Thread, isThreadGenerating } from "./components/Thread.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { RightRail } from "./components/RightRail.tsx";
 import { BotAvatar, deriveBotVisualState } from "./components/BotAvatar.tsx";
@@ -194,7 +195,11 @@ export function App() {
         ) : (
           <div className="empty">Select a bot to start chatting</div>
         )}
-        <Composer botId={activeBot} />
+        <Composer
+          botId={activeBot}
+          generating={isThreadGenerating(botEvents)}
+          vision={modelSupportsVision(activeBotData?.model)}
+        />
       </main>
 
       {activeBot && (

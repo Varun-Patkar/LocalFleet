@@ -1,5 +1,14 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { RuntimeEvent } from "@localfleet/shared";
+import type {
+  RuntimeEvent,
+  RuntimeEventListener,
+  ProviderAdapter,
+  ProviderInstance,
+  ProviderDriver,
+  DriverCreateInput,
+  ModelCatalog,
+} from "@localfleet/shared";
+import { newId, newEventId } from "@localfleet/shared";
 import { buildApp, runTurn } from "./app.ts";
 import { openConfigStore } from "./config-store.ts";
 import { openStore } from "./store.ts";
@@ -17,6 +26,81 @@ import { join } from "node:path";
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
+
+/** A driver whose turns stay OPEN until `interruptTurn` settles them, so tests
+ * can exercise steer (interrupt-then-resend) against a live turn. */
+function steerableDriver(): { driver: ProviderDriver<Record<string, never>>; interrupts: () => number } {
+  const models: ModelCatalog = { default: "s1", options: [{ id: "s1", label: "S" }] };
+  let interrupts = 0;
+  const build = (): ProviderAdapter => {
+    const listeners = new Set<RuntimeEventListener>();
+    const active = new Map<string, string>();
+    const emit = (e: RuntimeEvent): void => {
+      for (const l of [...listeners]) l(e);
+    };
+    const base = (threadId: string, turnId: string) => ({
+      eventId: newEventId(),
+      provider: "steerable",
+      threadId,
+      turnId,
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      provider: "steerable",
+      capabilities: { sessionModelSwitch: "unsupported" },
+      async sendTurn(input) {
+        const turnId = newId();
+        active.set(input.threadId, turnId);
+        emit({ ...base(input.threadId, turnId), type: "turn.started" });
+        return { turnId }; // stays open until interrupted
+      },
+      async interruptTurn(threadId) {
+        interrupts += 1;
+        const turnId = active.get(threadId);
+        if (turnId) {
+          active.delete(threadId);
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "interrupted" });
+        }
+      },
+      async respondToRequest() {
+        return "unavailable" as const;
+      },
+      hasSession: (t) => active.has(t),
+      async stopAll() {
+        active.clear();
+      },
+      onEvent(l) {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    };
+  };
+  const driver: ProviderDriver<Record<string, never>> = {
+    driverKind: "steerable",
+    metadata: { displayName: "Steerable", supportsMultipleInstances: true, access: "custom" },
+    decodeConfig: () => ({}),
+    defaultConfig: () => ({}),
+    models,
+    async create(input: DriverCreateInput<Record<string, never>>): Promise<ProviderInstance> {
+      const adapter = build();
+      return {
+        instanceId: input.instanceId,
+        driverKind: "steerable",
+        displayName: input.displayName,
+        enabled: input.enabled,
+        models,
+        adapter,
+        async snapshot() {
+          return { state: "available", authenticated: true };
+        },
+        async dispose() {
+          await adapter.stopAll();
+        },
+      };
+    },
+  };
+  return { driver, interrupts: () => interrupts };
+}
 
 afterEach(async () => {
   while (cleanups.length > 0) {
@@ -355,6 +439,143 @@ test("every turn composes the current bot name and private memory without stale 
   expect(secondSystem).toContain('current display name is "Navigator"');
   expect(secondSystem).toContain("Prefers detailed checklists.");
   expect(secondSystem).not.toContain("Prefers concise updates.");
+});
+
+test("each turn replays the prior conversation as transcript so the model keeps context", async () => {
+  const { registry, store, bus } = freshApp();
+  const bot = store.createBot({ name: "Scout", engine: "fake" });
+  const instance = await registry.ensureInstance("fake", bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn");
+
+  await runTurn({ store, registry, bus }, bot.id, "what is 2+3");
+  await runTurn({ store, registry, bus }, bot.id, "add 4 to that");
+
+  // The first turn has no history; the second replays user+assistant of the first.
+  expect(sendTurn.mock.calls[0]?.[0].transcript).toBeUndefined();
+  expect(sendTurn.mock.calls[1]?.[0].transcript).toEqual([
+    { role: "user", text: "what is 2+3" },
+    { role: "assistant", text: "hello" },
+  ]);
+  // The live message is never duplicated into its own transcript.
+  expect(sendTurn.mock.calls[1]?.[0].text).toBe("add 4 to that");
+});
+
+test("steer interrupts the live turn then resends as a new turn", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lf-steer-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus);
+  const { driver, interrupts } = steerableDriver();
+  registry.register(driver);
+  const store = openStore(dir);
+  const config = openConfigStore(dir);
+  const app = buildApp({ store, registry, bus, config });
+  cleanups.push(async () => { await app.close(); store.close(); });
+  const bot = store.createBot({ name: "S", engine: "steerable" });
+
+  // Start a turn that stays open, then steer over it.
+  await app.inject({ method: "POST", url: `/threads/${bot.id}/turns`, payload: { text: "first" } });
+  const res = await app.inject({ method: "POST", url: `/threads/${bot.id}/steer`, payload: { text: "second" } });
+
+  expect(res.statusCode).toBe(200);
+  expect(interrupts()).toBe(1);
+  const events = store.readThread(bot.id);
+  const userTexts = events
+    .filter((e): e is RuntimeEvent & { type: "item.completed"; itemType: "user_text"; text: string } =>
+      e.type === "item.completed" && e.itemType === "user_text")
+    .map((e) => e.text);
+  expect(userTexts).toEqual(["first", "second"]);
+  const interrupted = events.filter((e) => e.type === "turn.completed" && e.stopReason === "interrupted");
+  expect(interrupted).toHaveLength(1);
+});
+
+test("steer with no live turn simply starts a turn without interrupting", async () => {
+  const { app, store } = freshApp();
+  const bot = store.createBot({ name: "Idle", engine: "fake" });
+
+  const res = await app.inject({ method: "POST", url: `/threads/${bot.id}/steer`, payload: { text: "hello" } });
+
+  expect(res.statusCode).toBe(200);
+  expect(res.json().turnId).toBeTruthy();
+  const events = store.readThread(bot.id);
+  expect(events.some((e) => e.type === "item.completed" && e.itemType === "user_text")).toBe(true);
+});
+
+test("steer returns 404 for an unknown bot", async () => {
+  const { app } = freshApp();
+  const res = await app.inject({ method: "POST", url: `/threads/nope/steer`, payload: { text: "hi" } });
+  expect(res.statusCode).toBe(404);
+});
+
+test("a vision model's turn carries uploaded images and records them on the user event", async () => {
+  const { app, registry, store } = freshApp();
+  const bot = store.createBot({ name: "Viz", engine: "fake", model: "gpt-4o" });
+  const instance = await registry.ensureInstance("fake", bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn");
+  const dataBase64 = Buffer.from("PNGDATA").toString("base64");
+
+  const upload = await app.inject({
+    method: "POST",
+    url: `/threads/${bot.id}/attachments`,
+    payload: { mimeType: "image/png", dataBase64 },
+  });
+  expect(upload.statusCode).toBe(200);
+  const { id } = upload.json();
+
+  await app.inject({
+    method: "POST",
+    url: `/threads/${bot.id}/turns`,
+    payload: { text: "describe this", attachmentIds: [id] },
+  });
+
+  expect(sendTurn.mock.calls[0]?.[0].images).toEqual([{ mimeType: "image/png", dataBase64 }]);
+  const userEvent = store
+    .readThread(bot.id)
+    .find((e) => e.type === "item.completed" && e.itemType === "user_text");
+  expect(userEvent && "attachments" in userEvent ? userEvent.attachments : undefined).toEqual([
+    { id, mimeType: "image/png" },
+  ]);
+
+  const fetched = await app.inject({ method: "GET", url: `/attachments/${id}` });
+  expect(fetched.statusCode).toBe(200);
+  expect(fetched.headers["content-type"]).toContain("image/png");
+  expect(fetched.rawPayload.toString()).toBe("PNGDATA");
+});
+
+test("a text-only model never receives image bytes", async () => {
+  const { app, registry, store } = freshApp();
+  const bot = store.createBot({ name: "Txt", engine: "fake", model: "llama-3.1-8b-instruct" });
+  const instance = await registry.ensureInstance("fake", bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn");
+
+  const upload = await app.inject({
+    method: "POST",
+    url: `/threads/${bot.id}/attachments`,
+    payload: { mimeType: "image/png", dataBase64: Buffer.from("x").toString("base64") },
+  });
+  const { id } = upload.json();
+  await app.inject({
+    method: "POST",
+    url: `/threads/${bot.id}/turns`,
+    payload: { text: "hi", attachmentIds: [id] },
+  });
+
+  expect(sendTurn.mock.calls[0]?.[0].images).toBeUndefined();
+  const userEvent = store
+    .readThread(bot.id)
+    .find((e) => e.type === "item.completed" && e.itemType === "user_text");
+  expect(userEvent && "attachments" in userEvent ? userEvent.attachments : undefined).toBeUndefined();
+});
+
+test("the attachment endpoint rejects non-image uploads", async () => {
+  const { app, store } = freshApp();
+  const bot = store.createBot({ name: "V", engine: "fake", model: "gpt-4o" });
+  const res = await app.inject({
+    method: "POST",
+    url: `/threads/${bot.id}/attachments`,
+    payload: { mimeType: "text/plain", dataBase64: Buffer.from("nope").toString("base64") },
+  });
+  expect(res.statusCode).toBe(400);
 });
 
 test.each([

@@ -75,12 +75,38 @@ export async function duplicateBot(id: string): Promise<Bot> {
   return requestBot(`/bots/${encodeURIComponent(id)}/duplicate`, "POST");
 }
 
-export async function sendTurn(botId: string, text: string): Promise<{ turnId: string }> {
+export async function sendTurn(botId: string, text: string, attachmentIds?: string[]): Promise<{ turnId: string }> {
   return json<{ turnId: string }>(
     await fetch(`/threads/${encodeURIComponent(botId)}/turns`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, ...(attachmentIds?.length ? { attachmentIds } : {}) }),
+    }),
+  );
+}
+
+/** Interrupt the running turn (if any) and send `text` as the next turn. */
+export async function steerTurn(botId: string, text: string, attachmentIds?: string[]): Promise<{ turnId: string }> {
+  return json<{ turnId: string }>(
+    await fetch(`/threads/${encodeURIComponent(botId)}/steer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, ...(attachmentIds?.length ? { attachmentIds } : {}) }),
+    }),
+  );
+}
+
+/** Upload a pasted/selected image and get back its blob id. */
+export async function uploadAttachment(
+  botId: string,
+  mimeType: string,
+  dataBase64: string,
+): Promise<{ id: string; mimeType: string }> {
+  return json<{ id: string; mimeType: string }>(
+    await fetch(`/threads/${encodeURIComponent(botId)}/attachments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mimeType, dataBase64 }),
     }),
   );
 }

@@ -186,7 +186,7 @@ export function createOpenAiCompatibleDriver(
       });
 
       const complete = async (
-        messages: Array<{ role: string; content: string }>,
+        messages: Array<{ role: string; content: unknown }>,
         model: string,
         opts: { stream: boolean; signal?: AbortSignal; onDelta?: (d: string) => void },
       ): Promise<CompleteResult> => {
@@ -280,13 +280,23 @@ export function createOpenAiCompatibleDriver(
         });
         active.set(threadId, { abort, turnId, settled });
 
+        const userContent =
+          turn.images && turn.images.length > 0
+            ? [
+                { type: "text", text: turn.text },
+                ...turn.images.map((img) => ({
+                  type: "image_url",
+                  image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` },
+                })),
+              ]
+            : turn.text;
         const messages = [
           ...(turn.system ? [{ role: "system", content: turn.system }] : []),
           ...(turn.transcript ?? []).map((m) => ({
             role: m.role === "assistant" ? "assistant" : "user",
             content: m.text,
           })),
-          { role: "user", content: turn.text },
+          { role: "user", content: userContent },
         ];
 
         emit({ ...base(threadId, turnId), type: "turn.started" });
