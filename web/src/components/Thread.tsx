@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { decideRoutineProposal, respondToRequest } from "../api.ts";
 import { PermissionCard, type PermissionRequest } from "./PermissionCard.tsx";
 import { RoutineProposalCard } from "./RoutineProposalCard.tsx";
+import { useFleetStore } from "../store.ts";
 
 export interface ThreadProps {
   botId: string;
@@ -156,7 +157,9 @@ export function Thread({ botId, events }: ThreadProps) {
             key={`${row.id}-${i}`}
             proposal={row.proposal}
             onDecide={async (decision) => {
-              await decideRoutineProposal(botId, row.proposal.id, decision);
+              const result = await decideRoutineProposal(botId, row.proposal.id, decision);
+              useFleetStore.getState().applyEvent(result.event);
+              return result.proposal;
             }}
           />
         ) : (

@@ -20,8 +20,8 @@ afterEach(() => {
 });
 
 test("shows proposal details and disables both decisions while approval is pending", async () => {
-  let resolveDecision!: () => void;
-  const onDecide = vi.fn(() => new Promise<void>((resolve) => { resolveDecision = resolve; }));
+  let resolveDecision!: (value: RoutineProposalEventDetails) => void;
+  const onDecide = vi.fn(() => new Promise<RoutineProposalEventDetails>((resolve) => { resolveDecision = resolve; }));
   render(<RoutineProposalCard proposal={proposal} onDecide={onDecide} />);
 
   expect(screen.getByRole("heading", { name: "Create routine" })).toBeInTheDocument();
@@ -33,7 +33,7 @@ test("shows proposal details and disables both decisions while approval is pendi
   expect(onDecide).toHaveBeenCalledWith("approve");
   expect(screen.getByRole("button", { name: "Approving…" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
-  resolveDecision();
+  resolveDecision(proposal);
   await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
 });
 
@@ -48,6 +48,24 @@ test("keeps a pending proposal actionable and shows an inline API error", async 
   expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
 });
 
+test("a successful live decision immediately renders one final status without waiting for SSE", async () => {
+  const resolved = {
+    ...proposal,
+    status: "approved" as const,
+    decidedAt: "2026-08-30T10:01:00.000Z",
+  };
+  const onDecide = vi.fn().mockResolvedValue(resolved);
+  render(<RoutineProposalCard proposal={proposal} onDecide={onDecide} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+  expect(await screen.findByText("Approved")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("Routine proposal approved");
+  expect(screen.getAllByText("Approved")).toHaveLength(1);
+});
+
 test.each([
   ["approved", "Approved"],
   ["rejected", "Rejected"],
@@ -57,4 +75,5 @@ test.each([
   expect(screen.getByText(label)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });

@@ -168,7 +168,7 @@ export async function decideRoutineProposal(
   botId: string,
   proposalId: string,
   decision: "approve" | "reject",
-): Promise<{ proposal: RoutineProposalEventDetails; replayed: boolean }> {
+): Promise<{ proposal: RoutineProposalEventDetails; event: RuntimeEvent; replayed: boolean }> {
   const csrfToken = await getSessionToken();
   const response = await fetch(
     `/bots/${encodeURIComponent(botId)}/routine-proposals/${encodeURIComponent(proposalId)}/decision`,
@@ -181,12 +181,14 @@ export async function decideRoutineProposal(
   );
   const payload = await response.json() as {
     proposal?: RoutineProposalEventDetails;
+    event?: RuntimeEvent;
     replayed?: boolean;
     error?: string;
   };
   if (!response.ok) throw new Error(payload.error ?? `${response.status} ${response.statusText}`);
   return {
     proposal: payload.proposal!,
+    event: payload.event!,
     replayed: payload.replayed === true,
   };
 }

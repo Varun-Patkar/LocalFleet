@@ -12,6 +12,7 @@ test("human routine mutations share a cached renderer session and send CSRF cred
     if (url.includes("routine-proposals")) {
       return new Response(JSON.stringify({
         proposal: { id: "p1", botId: "b1", operation: "create", status: "approved", createdAt: "now", decidedAt: "now" },
+        event: { eventId: "e1", provider: "fake", threadId: "b1", createdAt: "now", type: "routine.proposal.resolved", proposal: { id: "p1", botId: "b1", operation: "create", status: "approved", createdAt: "now", decidedAt: "now" } },
         replayed: false,
       }), { status: 200 });
     }

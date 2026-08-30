@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CalendarClock, Check, X } from "lucide-react";
 import type { RoutineProposalEventDetails } from "@localfleet/shared";
 
 export interface RoutineProposalCardProps {
   proposal: RoutineProposalEventDetails;
-  onDecide(decision: "approve" | "reject"): Promise<void>;
+  onDecide(decision: "approve" | "reject"): Promise<RoutineProposalEventDetails>;
 }
 
 function operationTitle(operation: RoutineProposalEventDetails["operation"]): string {
@@ -28,13 +28,18 @@ export function formatRoutineInterval(intervalMs: number | undefined): string | 
 export function RoutineProposalCard({ proposal, onDecide }: RoutineProposalCardProps) {
   const [pending, setPending] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const interval = formatRoutineInterval(proposal.intervalMs);
+  const [current, setCurrent] = useState(proposal);
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
+  useEffect(() => setCurrent(proposal), [proposal]);
+  const interval = formatRoutineInterval(current.intervalMs);
 
   async function decide(decision: "approve" | "reject") {
     setPending(decision);
     setError(null);
     try {
-      await onDecide(decision);
+      const resolved = await onDecide(decision);
+      setCurrent(resolved);
+      setLiveMessage(`Routine proposal ${resolved.status}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -43,28 +48,28 @@ export function RoutineProposalCard({ proposal, onDecide }: RoutineProposalCardP
   }
 
   return (
-    <article className={`routine-proposal routine-proposal--${proposal.status}`} aria-labelledby={`proposal-${proposal.id}`}>
+    <article className={`routine-proposal routine-proposal--${current.status}`} aria-labelledby={`proposal-${current.id}`}>
       <header className="routine-proposal__header">
         <span className="routine-proposal__icon" aria-hidden="true">
           <CalendarClock size={17} />
         </span>
         <div>
           <p className="routine-proposal__eyebrow">Routine proposal</p>
-          <h3 id={`proposal-${proposal.id}`}>{operationTitle(proposal.operation)}</h3>
+          <h3 id={`proposal-${current.id}`}>{operationTitle(current.operation)}</h3>
         </div>
-        {proposal.status !== "pending" && (
-          <span className={`routine-proposal__status routine-proposal__status--${proposal.status}`}>
-            {proposal.status === "approved" ? <Check size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
-            {proposal.status === "approved" ? "Approved" : "Rejected"}
+        {current.status !== "pending" && (
+          <span className={`routine-proposal__status routine-proposal__status--${current.status}`}>
+            {current.status === "approved" ? <Check size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
+            {current.status === "approved" ? "Approved" : "Rejected"}
           </span>
         )}
       </header>
-      {proposal.prompt && <p className="routine-proposal__prompt">{proposal.prompt}</p>}
+      {current.prompt && <p className="routine-proposal__prompt">{current.prompt}</p>}
       {interval && <p className="routine-proposal__interval">{interval}</p>}
-      {proposal.reason && (
-        <p className="routine-proposal__reason"><span>Reason</span>{proposal.reason}</p>
+      {current.reason && (
+        <p className="routine-proposal__reason"><span>Reason</span>{current.reason}</p>
       )}
-      {proposal.status === "pending" && (
+      {current.status === "pending" && (
         <div className="routine-proposal__actions" aria-busy={pending !== null}>
           <button type="button" className="proposal-button proposal-button--approve" disabled={pending !== null} onClick={() => void decide("approve")}>
             <Check size={15} aria-hidden="true" />
@@ -77,6 +82,7 @@ export function RoutineProposalCard({ proposal, onDecide }: RoutineProposalCardP
         </div>
       )}
       {error && <p className="routine-proposal__error" role="alert">{error}</p>}
+      {liveMessage && <p className="visually-hidden" role="status" aria-live="polite">{liveMessage}</p>}
     </article>
   );
 }
