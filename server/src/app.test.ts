@@ -6,6 +6,8 @@ import { openStore } from "./store.ts";
 import { Registry } from "./harness/registry.ts";
 import { EventBus } from "./harness/bus.ts";
 import { fakeDriver } from "./drivers/fake.ts";
+import { ghcpDriver } from "./drivers/ghcp.ts";
+import { lmstudioDriver } from "./drivers/lmstudio.ts";
 import { ContainerManager } from "./container/manager.ts";
 import { setControl } from "./container/control.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -202,6 +204,80 @@ test("bot creation leaves the model unset when the engine has no configured defa
   expect(created.json().model).toBeUndefined();
 });
 
+test("bot names are trimmed and accept ordinary international, emoji, and combining text", async () => {
+  const { app } = freshApp();
+
+  const international = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "  分析🙂 Cafe\u0301  ", engine: "fake" },
+  });
+  expect(international.statusCode).toBe(200);
+  expect(international.json().name).toBe("分析🙂 Cafe\u0301");
+
+  const exactBoundary = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "🙂".repeat(25), engine: "fake" },
+  });
+  expect(exactBoundary.statusCode).toBe(200);
+  expect(Buffer.byteLength(exactBoundary.json().name, "utf8")).toBe(100);
+});
+
+test.each([
+  { label: "blank", name: " \t\r\n ", error: "must not be empty" },
+  { label: "over 100 UTF-8 bytes", name: "🙂".repeat(26), error: "at most 100 UTF-8 bytes" },
+  { label: "lone surrogate", name: "bad\ud800name", error: "invalid Unicode" },
+  { label: "newline", name: "bad\nname", error: "forbidden control" },
+  { label: "NUL", name: "bad\0name", error: "forbidden control" },
+  { label: "C1 control", name: "bad\u0085name", error: "forbidden control" },
+  { label: "line separator", name: "bad\u2028name", error: "forbidden separator" },
+  { label: "paragraph separator", name: "bad\u2029name", error: "forbidden separator" },
+  { label: "bidi override", name: "bad\u202Ename", error: "forbidden bidi control" },
+  { label: "bidi isolate", name: "bad\u2066name", error: "forbidden bidi control" },
+])("bot creation rejects $label names with a useful 400", async ({ name, error }) => {
+  const { app, store } = freshApp();
+  const response = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name, engine: "fake" },
+  });
+
+  expect(response.statusCode).toBe(400);
+  expect(response.json().error).toContain(error);
+  expect(store.listBots()).toEqual([]);
+});
+
+test("bot patch rejects an invalid explicit name without mutating the bot", async () => {
+  const { app, store } = freshApp();
+  const bot = store.createBot({ name: "Safe", engine: "fake" });
+
+  const response = await app.inject({
+    method: "PATCH",
+    url: `/bots/${bot.id}`,
+    payload: { name: "bad\u2029name", pinned: true },
+  });
+
+  expect(response.statusCode).toBe(400);
+  expect(response.json().error).toContain("forbidden separator");
+  expect(store.getBot(bot.id)).toEqual(bot);
+});
+
+test("duplicate derives a valid bounded name from a maximum-size source", async () => {
+  const { app } = freshApp();
+  const created = await app.inject({
+    method: "POST",
+    url: "/bots",
+    payload: { name: "a".repeat(100), engine: "fake" },
+  });
+
+  const duplicate = await app.inject({ method: "POST", url: `/bots/${created.json().id}/duplicate` });
+
+  expect(duplicate.statusCode).toBe(200);
+  expect(duplicate.json().name).toBe("a".repeat(95) + " copy");
+  expect(Buffer.byteLength(duplicate.json().name, "utf8")).toBe(100);
+});
+
 test("every turn composes the current bot name and private memory without stale cached identity", async () => {
   const { registry, store, bus } = freshApp();
   const bot = store.createBot({ name: "Scout", engine: "fake" });
@@ -223,21 +299,43 @@ test("every turn composes the current bot name and private memory without stale 
   expect(secondSystem).not.toContain("Prefers concise updates.");
 });
 
-test("turn identity describes computer work only while that integration is actually attached", async () => {
-  const { dir, registry, store, bus } = freshApp();
-  const bot = store.createBot({ name: "Operator", engine: "fake" });
+test.each([
+  { engine: "fake", driver: fakeDriver, supportsLocalComputer: false },
+  { engine: "lmstudio", driver: lmstudioDriver, supportsLocalComputer: false },
+  { engine: "ghcp", driver: ghcpDriver, supportsLocalComputer: true },
+])("controlled containers follow $engine local-computer capability", async ({
+  engine,
+  driver,
+  supportsLocalComputer,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "lf-"));
+  tempDirs.push(dir);
+  const bus = new EventBus();
+  const registry = new Registry(bus, () => engine === "lmstudio" ? { url: "" } : {});
+  registry.register(driver);
+  const store = openStore(dir);
+  cleanups.push(async () => {
+    await registry.disposeAll();
+    store.close();
+  });
+  const bot = store.createBot({ name: "Operator", engine });
   const containers = new ContainerManager(async () => ({ stdout: "" }), dir);
   await containers.ensureFor(bot.id);
-  const instance = await registry.ensureInstance("fake", bot.id);
-  const sendTurn = vi.spyOn(instance.adapter, "sendTurn");
+  const instance = await registry.ensureInstance(engine, bot.id);
+  const sendTurn = vi.spyOn(instance.adapter, "sendTurn").mockResolvedValue({ turnId: "turn-1" });
 
   setControl(bot.id, "bot");
   await runTurn({ store, registry, bus, containers }, bot.id, "use it");
   setControl(bot.id, "user");
   await runTurn({ store, registry, bus, containers }, bot.id, "do not use it");
 
-  expect(sendTurn.mock.calls[0]?.[0].system).toContain("perform immediate computer work");
-  expect(sendTurn.mock.calls[0]?.[0].integrations?.localComputer).toBeDefined();
+  if (supportsLocalComputer) {
+    expect(sendTurn.mock.calls[0]?.[0].system).toContain("perform immediate computer work");
+    expect(sendTurn.mock.calls[0]?.[0].integrations?.localComputer).toBeDefined();
+  } else {
+    expect(sendTurn.mock.calls[0]?.[0].system).not.toContain("perform immediate computer work");
+    expect(sendTurn.mock.calls[0]?.[0].integrations).toBeUndefined();
+  }
   expect(sendTurn.mock.calls[1]?.[0].system).not.toContain("perform immediate computer work");
   expect(sendTurn.mock.calls[1]?.[0].integrations).toBeUndefined();
 });

@@ -9,6 +9,28 @@ import { newEventId } from "@localfleet/shared";
 let dir: string;
 afterEach(() => dir && rmSync(dir, { recursive: true, force: true }));
 
+const LEGACY_TRUNCATION_NOTE =
+  "\n\n[Archived legacy memory was truncated here; deliberately curate it before use.]";
+
+function createLegacyBot(content: string): void {
+  const db = new Database(join(dir, "store.sqlite"));
+  db.exec(
+    `CREATE TABLE bots (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      engine TEXT NOT NULL,
+      model TEXT,
+      system TEXT,
+      createdAt TEXT NOT NULL
+    )`,
+  );
+  db.prepare(
+    `INSERT INTO bots (id, name, engine, model, system, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run("bot-1", "Legacy", "lmstudio", null, content, "2026-08-28T00:00:00.000Z");
+  db.close();
+}
+
 test("create and list bots", () => {
   dir = mkdtempSync(join(tmpdir(), "lf-"));
   const s = openStore(dir);
@@ -88,6 +110,96 @@ test("legacy migration is idempotent and does not overwrite curated memory", () 
   const second = openStore(dir);
   expect(second.botMemory("bot-1")).toBe("curated");
   second.close();
+});
+
+test("legacy migration keeps an exact 16 KiB value fully active without an archive", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const legacy = "a".repeat(16 * 1024);
+  createLegacyBot(legacy);
+
+  const s = openStore(dir);
+  expect(s.botMemory("bot-1")).toBe(legacy);
+  expect(s.archivedLegacyMemory("bot-1")).toBeUndefined();
+  s.close();
+});
+
+test("legacy migration bounds ASCII overflow and retains the complete source privately", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const legacy = "a".repeat(16 * 1024 + 37);
+  const prefixBytes = 16 * 1024 - Buffer.byteLength(LEGACY_TRUNCATION_NOTE, "utf8");
+  createLegacyBot(legacy);
+
+  const s = openStore(dir);
+  expect(s.botMemory("bot-1")).toBe("a".repeat(prefixBytes) + LEGACY_TRUNCATION_NOTE);
+  expect(Buffer.byteLength(s.botMemory("bot-1"), "utf8")).toBe(16 * 1024);
+  expect(s.archivedLegacyMemory("bot-1")).toBe(legacy);
+  s.close();
+
+  const db = new Database(join(dir, "store.sqlite"), { readonly: true });
+  expect((db.prepare(`SELECT system FROM bots WHERE id = ?`).get("bot-1") as { system: string }).system).toBe(legacy);
+  db.close();
+});
+
+test("legacy migration truncates multibyte overflow only between Unicode code points", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const legacy = "🙂".repeat(5_000);
+  const prefixBytes = 16 * 1024 - Buffer.byteLength(LEGACY_TRUNCATION_NOTE, "utf8");
+  const expectedPrefix = "🙂".repeat(Math.floor(prefixBytes / 4));
+  createLegacyBot(legacy);
+
+  const s = openStore(dir);
+  const active = s.botMemory("bot-1");
+  expect(active).toBe(expectedPrefix + LEGACY_TRUNCATION_NOTE);
+  expect(active).not.toContain("�");
+  expect(Buffer.byteLength(active, "utf8")).toBeLessThanOrEqual(16 * 1024);
+  expect(s.archivedLegacyMemory("bot-1")).toBe(legacy);
+  s.close();
+});
+
+test("overflow migration is idempotent and never replaces curated active memory", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const legacy = "x".repeat(17 * 1024);
+  createLegacyBot(legacy);
+
+  const first = openStore(dir);
+  expect(first.archivedLegacyMemory("bot-1")).toBe(legacy);
+  first.setBotMemory("bot-1", "curated");
+  first.close();
+
+  const second = openStore(dir);
+  expect(second.botMemory("bot-1")).toBe("curated");
+  expect(second.archivedLegacyMemory("bot-1")).toBe(legacy);
+  second.close();
+});
+
+test("legacy migration rolls back its archive when the active write fails", () => {
+  dir = mkdtempSync(join(tmpdir(), "lf-"));
+  const legacy = "x".repeat(17 * 1024);
+  createLegacyBot(legacy);
+  const setup = new Database(join(dir, "store.sqlite"));
+  setup.exec(
+    `CREATE TABLE bot_memory (
+      botId TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+      content TEXT NOT NULL
+    );
+    CREATE TABLE legacy_bot_memory_archive (
+      botId TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+      content TEXT NOT NULL
+    );
+    CREATE TRIGGER fail_legacy_active_write
+    BEFORE INSERT ON bot_memory
+    BEGIN
+      SELECT RAISE(ABORT, 'forced active migration failure');
+    END;`,
+  );
+  setup.close();
+
+  expect(() => openStore(dir)).toThrow("forced active migration failure");
+
+  const inspect = new Database(join(dir, "store.sqlite"), { readonly: true });
+  expect((inspect.prepare(`SELECT count(*) AS count FROM legacy_bot_memory_archive`).get() as { count: number }).count).toBe(0);
+  expect((inspect.prepare(`SELECT system FROM bots WHERE id = ?`).get("bot-1") as { system: string }).system).toBe(legacy);
+  inspect.close();
 });
 
 test("private bot memory normalizes blank content and reports missing bots", () => {

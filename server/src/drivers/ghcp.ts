@@ -555,6 +555,7 @@ export const ghcpDriver: ProviderDriver<GhcpConfig> = {
         sessionModelSwitch: "unsupported",
         computerMcp: true,
         agentsMcp: true,
+        localComputerMcp: true,
         queueing: true,
         images: false,
       },

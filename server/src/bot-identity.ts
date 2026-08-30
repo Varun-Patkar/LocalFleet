@@ -19,6 +19,13 @@ function delimitMemory(memory: string): string {
   return `${MEMORY_BEGIN}\n${escaped || "(empty)"}\n${MEMORY_END}`;
 }
 
+function inertJsonString(value: string): string {
+  return JSON.stringify(value).replace(
+    /[\u007F-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu,
+    (character) => `\\u${character.codePointAt(0)!.toString(16).padStart(4, "0").toUpperCase()}`,
+  );
+}
+
 /** Compose the app-owned identity freshly for one turn. Client input never supplies this layer. */
 export function composeBotIdentity(input: ComposeBotIdentityInput): string {
   const capabilityRules: string[] = [];
@@ -34,7 +41,7 @@ export function composeBotIdentity(input: ComposeBotIdentityInput): string {
   }
 
   return [
-    `Your current display name is ${JSON.stringify(input.displayName)}. You are a persistent LocalFleet agent running locally for this user.`,
+    `Your current display name is ${inertJsonString(input.displayName)}. You are a persistent LocalFleet agent running locally for this user.`,
     "Use only tools actually available in this turn; never claim or imply unavailable capabilities. Be honest about your limits and uncertainty.",
     "Preserve user control: confirm scope or approval before consequential, destructive, external, financial, privacy-sensitive, or irreversible actions.",
     ...capabilityRules,

@@ -357,6 +357,7 @@ export function createOpenAiCompatibleDriver(
         capabilities: {
           sessionModelSwitch: "in-session",
           computerMcp: false,
+          localComputerMcp: false,
           images: false,
           queueing: false,
         },

@@ -15,6 +15,7 @@ import type { ContainerManager } from "./container/manager.ts";
 import { getControl, setControl, type ControlDriver } from "./container/control.ts";
 import { computerIntegration } from "./container/computer-mcp.ts";
 import { composeBotIdentity } from "./bot-identity.ts";
+import { duplicateBotName, normalizeBotName } from "./bot-name.ts";
 
 export interface AppDeps {
   store: Store;
@@ -43,8 +44,12 @@ function validateBotPatch(payload: unknown): BotPatch {
     throw badRequest("bot update payload must be an object");
   }
 
+  if (Object.hasOwn(payload, "name") && typeof payload.name !== "string") {
+    throw badRequest("bot name must be a string");
+  }
+
   return {
-    ...(typeof payload.name === "string" ? { name: payload.name } : {}),
+    ...(typeof payload.name === "string" ? { name: normalizeBotName(payload.name) } : {}),
     ...(typeof payload.model === "string" || payload.model === null ? { model: payload.model ?? undefined } : {}),
     ...(typeof payload.pinned === "boolean" ? { pinned: payload.pinned } : {}),
     ...(typeof payload.unread === "boolean" ? { unread: payload.unread } : {}),
@@ -168,9 +173,12 @@ export async function runTurn(
   if (!bot) throw new Error(`bot not found: ${botId}`);
   const instance = await registry.ensureInstance(bot.engine, botId);
   // Hand the bot its container "hands" only while the computer is running
-  // for this bot AND the human hasn't taken the wheel.
+  // for this bot, the human hasn't taken the wheel, AND the selected adapter
+  // can actually mount the local computer MCP integration.
   const info = containers?.get(botId);
-  const withComputer = info && getControl(botId) === "bot";
+  const withComputer = info
+    && getControl(botId) === "bot"
+    && instance.adapter.capabilities.localComputerMcp === true;
   const integrations = withComputer
     ? { localComputer: computerIntegration(info) }
     : undefined;
@@ -276,12 +284,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         return reply.code(400).send({ error: "system is app-owned and cannot be supplied" });
       }
       const { name, engine, model } = req.body;
+      let normalizedName: string;
+      try {
+        normalizedName = normalizeBotName(name);
+      } catch (error) {
+        return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+      }
       if (!registry.hasEngine(engine)) {
         return reply.code(400).send({ error: "unknown engine" });
       }
       // An omitted model falls back to the engine default from Settings.
       const resolvedModel = model || config.read().defaults[engine] || undefined;
-      return store.createBot({ name, engine, model: resolvedModel });
+      return store.createBot({ name: normalizedName, engine, model: resolvedModel });
     },
   );
 
@@ -291,8 +305,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (isRecord(req.body) && Object.hasOwn(req.body, "system")) {
       return reply.code(400).send({ error: "system is app-owned and cannot be supplied" });
     }
-    const patch = validateBotPatch(req.body);
-    return store.updateBot(req.params.botId, patch);
+    try {
+      const patch = validateBotPatch(req.body);
+      return store.updateBot(req.params.botId, patch);
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 400) {
+        return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+      }
+      throw error;
+    }
   });
 
   app.delete<{ Params: { botId: string } }>("/bots/:botId", async (req, reply) => {
@@ -309,7 +330,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return reply.code(400).send({ error: "unknown engine" });
     }
     return store.createBot({
-      name: `${source.name} copy`,
+      name: duplicateBotName(source.name),
       engine: source.engine,
       model: source.model,
     });

@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { newId, type RuntimeEvent } from "@localfleet/shared";
+import { normalizeBotName } from "./bot-name.ts";
 
 export interface Routine {
   id: string;
@@ -29,6 +30,7 @@ export interface Store {
   updateBot(id: string, patch: Partial<Omit<Bot, "id" | "createdAt">>): Bot;
   botMemory(id: string): string;
   setBotMemory(id: string, text: string): string;
+  archivedLegacyMemory(id: string): string | undefined;
   deleteBot(id: string): boolean;
   appendEvent(threadId: string, event: RuntimeEvent): void;
   readThread(threadId: string): RuntimeEvent[];
@@ -73,6 +75,8 @@ function rowToBot(row: BotRow): Bot {
 }
 
 const BOT_MEMORY_MAX_BYTES = 16 * 1024;
+const LEGACY_TRUNCATION_NOTE =
+  "\n\n[Archived legacy memory was truncated here; deliberately curate it before use.]";
 
 function botColumns(): string {
   return "id, name, engine, model, createdAt, pinned, unread, hidden";
@@ -80,6 +84,23 @@ function botColumns(): string {
 
 function normalizeBotMemory(text: string): string {
   return text.trim().length === 0 ? "" : text;
+}
+
+function boundedLegacyMemory(text: string): { active: string; archive?: string } {
+  if (Buffer.byteLength(text, "utf8") <= BOT_MEMORY_MAX_BYTES) {
+    return { active: text };
+  }
+
+  const prefixLimit = BOT_MEMORY_MAX_BYTES - Buffer.byteLength(LEGACY_TRUNCATION_NOTE, "utf8");
+  let prefix = "";
+  let prefixBytes = 0;
+  for (const character of text) {
+    const characterBytes = Buffer.byteLength(character, "utf8");
+    if (prefixBytes + characterBytes > prefixLimit) break;
+    prefix += character;
+    prefixBytes += characterBytes;
+  }
+  return { active: prefix + LEGACY_TRUNCATION_NOTE, archive: text };
 }
 
 function ensureBotColumn(db: Database.Database, column: "pinned" | "unread" | "hidden") {
@@ -121,10 +142,47 @@ export function openStore(dataDir: string): Store {
     )`,
   );
   db.exec(
-    `INSERT INTO bot_memory (botId, content)
-     SELECT id, system FROM bots WHERE system IS NOT NULL
-     ON CONFLICT(botId) DO NOTHING`,
+    `CREATE TABLE IF NOT EXISTS legacy_bot_memory_archive (
+      botId TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+      content TEXT NOT NULL
+    )`,
   );
+  try {
+    const migrateLegacyMemory = db.transaction(() => {
+      const rows = db.prepare(
+        `SELECT bots.id, bots.system, bot_memory.content AS active
+         FROM bots
+         LEFT JOIN bot_memory ON bot_memory.botId = bots.id
+         WHERE bots.system IS NOT NULL`,
+      ).all() as Array<{ id: string; system: string; active: string | null }>;
+      const insertActive = db.prepare(`INSERT INTO bot_memory (botId, content) VALUES (?, ?)`);
+      const replaceActive = db.prepare(`UPDATE bot_memory SET content = ? WHERE botId = ?`);
+      const insertArchive = db.prepare(
+        `INSERT INTO legacy_bot_memory_archive (botId, content) VALUES (?, ?)
+         ON CONFLICT(botId) DO NOTHING`,
+      );
+
+      for (const row of rows) {
+        if (row.active !== null && Buffer.byteLength(row.active, "utf8") <= BOT_MEMORY_MAX_BYTES) {
+          continue;
+        }
+        const source = row.active ?? row.system;
+        const migrated = boundedLegacyMemory(source);
+        if (migrated.archive !== undefined) {
+          insertArchive.run(row.id, row.system);
+        }
+        if (row.active === null) {
+          insertActive.run(row.id, migrated.active);
+        } else {
+          replaceActive.run(migrated.active, row.id);
+        }
+      }
+    });
+    migrateLegacyMemory();
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   db.exec(
     `CREATE TABLE IF NOT EXISTS routines (
       id TEXT PRIMARY KEY,
@@ -141,7 +199,7 @@ export function openStore(dataDir: string): Store {
     createBot(input) {
       const bot: Bot = {
         id: newId(),
-        name: input.name,
+        name: normalizeBotName(input.name),
         engine: input.engine,
         model: input.model,
         createdAt: new Date().toISOString(),
@@ -176,7 +234,11 @@ export function openStore(dataDir: string): Store {
     updateBot(id, patch) {
       const current = this.getBot(id);
       if (!current) throw new Error(`bot not found: ${id}`);
-      const next: Bot = { ...current, ...patch };
+      const next: Bot = {
+        ...current,
+        ...patch,
+        ...(patch.name !== undefined ? { name: normalizeBotName(patch.name) } : {}),
+      };
       db.prepare(
         `UPDATE bots
          SET name = @name,
@@ -202,7 +264,7 @@ export function openStore(dataDir: string): Store {
       const row = db.prepare(`SELECT content FROM bot_memory WHERE botId = ?`).get(id) as
         | { content: string }
         | undefined;
-      return row?.content ?? "";
+      return row ? boundedLegacyMemory(row.content).active : "";
     },
     setBotMemory(id, text) {
       if (!this.getBot(id)) throw new Error(`bot not found: ${id}`);
@@ -216,6 +278,13 @@ export function openStore(dataDir: string): Store {
          ON CONFLICT(botId) DO UPDATE SET content = excluded.content`,
       ).run(id, normalized);
       return normalized;
+    },
+    archivedLegacyMemory(id) {
+      if (!this.getBot(id)) throw new Error(`bot not found: ${id}`);
+      const row = db.prepare(`SELECT content FROM legacy_bot_memory_archive WHERE botId = ?`).get(id) as
+        | { content: string }
+        | undefined;
+      return row?.content;
     },
     deleteBot(id) {
       return db.prepare(`DELETE FROM bots WHERE id = ?`).run(id).changes > 0;

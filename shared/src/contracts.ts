@@ -62,7 +62,8 @@ export interface SendTurnInput {
   resumeCursor?: unknown;
   /** Prior turns for transcript-replay providers (API-backed drivers). */
   transcript?: Array<{ role: "user" | "assistant"; text: string }>;
-  /** Bot persona (name/title/description) as a system prompt. */
+  /** Internal system layer composed by the server for this turn. API clients
+   * never populate this field; adapters only consume the server-owned result. */
   system?: string;
   /** Per-bot integrations the driver may hand to the agent as tools. */
   integrations?: {
@@ -127,8 +128,9 @@ export interface ProviderAdapter {
     /** True when the driver keeps a live session across turns and can take
      * a user message MID-TURN ("steer"). */
     queueing?: boolean;
-    /** True only when local MCP calls can reach the human approval channel.
-     * Full-auto/bypass provider instances must leave this false. */
+    /** True when the adapter mounts turn.integrations.localComputer as MCP
+     * tools. The harness attaches and advertises local computer access only
+     * when this capability is explicitly true. */
     localComputerMcp?: boolean;
   };
   sendTurn(input: SendTurnInput): Promise<TurnStartResult>;
