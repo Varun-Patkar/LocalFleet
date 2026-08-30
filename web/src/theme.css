@@ -418,9 +418,13 @@ body {
   margin: 0.65em 0;
 }
 
-/* The caret follows the final paragraph's text rather than starting a new
-   line after ReactMarkdown's block-level paragraph. */
-.markdown--streaming > p:last-of-type:last-child {
+/* The caret is the final sibling, so target the Markdown block immediately
+   before it. Keep block content block-level while removing trailing space. */
+.markdown--streaming > :has(+ .streaming-caret) {
+  margin-bottom: 0;
+}
+
+.markdown--streaming > p:has(+ .streaming-caret) {
   display: inline;
 }
 

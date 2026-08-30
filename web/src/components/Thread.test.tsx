@@ -1,6 +1,29 @@
 import { test, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Thread } from "./Thread.tsx";
+
+function readThemeCss(): string {
+  for (const relativePath of ["src/theme.css", "web/src/theme.css"]) {
+    const path = resolve(process.cwd(), relativePath);
+    if (existsSync(path)) return readFileSync(path, "utf8");
+  }
+  throw new Error("theme.css not found");
+}
+
+const themeCss = readThemeCss();
+
+function streamingSelectorWith(declaration: RegExp): string {
+  const selectors = [...themeCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selector, body]) =>
+      selector.includes(".markdown--streaming") && declaration.test(body),
+    )
+    .map(([, selector]) => selector.replace(/\/\*[\s\S]*?\*\//g, "").trim());
+
+  expect(selectors, `streaming CSS rule matching ${declaration}`).not.toHaveLength(0);
+  return selectors.join(", ");
+}
 
 test("renders streamed assistant text and a tool chip", () => {
   render(
@@ -180,6 +203,55 @@ test("the first assistant content replaces typing dots and keeps the streaming c
   const caret = screen.getByRole("status", { name: "Streaming response" });
   expect(caret.parentElement).toHaveClass("markdown", "markdown--streaming");
   expect(caret.parentElement?.querySelector("p")).toHaveTextContent("Hi");
+});
+
+test("the streaming paragraph matches the theme rule that keeps its caret inline", () => {
+  render(
+    <Thread
+      botId="b1"
+      events={[
+        { ...base, eventId: "e1", type: "turn.started" } as any,
+        {
+          ...base,
+          eventId: "e2",
+          type: "content.delta",
+          streamKind: "assistant_text",
+          delta: "Final paragraph",
+        } as any,
+      ]}
+    />,
+  );
+
+  const caret = screen.getByTestId("streaming-caret");
+  const paragraph = screen.getByText("Final paragraph").closest("p");
+  expect(caret.previousElementSibling).toBe(paragraph);
+  expect(paragraph?.matches(streamingSelectorWith(/display:\s*inline\b/))).toBe(true);
+});
+
+test.each([
+  ["list", "- first\n- final", "UL"],
+  ["code block", "```ts\nconst final = true;\n```", "PRE"],
+])("a final streaming %s keeps block layout without margin before the caret", (_label, text, tag) => {
+  render(
+    <Thread
+      botId="b1"
+      events={[
+        { ...base, eventId: "e1", type: "turn.started" } as any,
+        {
+          ...base,
+          eventId: "e2",
+          type: "content.delta",
+          streamKind: "assistant_text",
+          delta: text,
+        } as any,
+      ]}
+    />,
+  );
+
+  const finalBlock = screen.getByTestId("streaming-caret").previousElementSibling;
+  expect(finalBlock?.tagName).toBe(tag);
+  expect(finalBlock?.matches(streamingSelectorWith(/margin-bottom:\s*0\b/))).toBe(true);
+  expect(finalBlock?.matches(streamingSelectorWith(/display:\s*inline\b/))).toBe(false);
 });
 
 test("a failed turn clears pre-delta typing state", () => {

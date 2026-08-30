@@ -118,9 +118,12 @@ test("Electron rail tabs clear the full native titlebar strip without sacrificin
   expect(overlay).not.toMatch(/width/);
 });
 
-test("the final streaming Markdown paragraph stays inline with its caret", () => {
-  const streaming = block(css, ".markdown--streaming > p:last-of-type:last-child {");
-  expect(streaming).toMatch(/display:\s*inline/);
+test("the final streaming Markdown block abuts its caret while only paragraphs become inline", () => {
+  const finalBlock = block(css, ".markdown--streaming > :has(+ .streaming-caret) {");
+  const paragraph = block(css, ".markdown--streaming > p:has(+ .streaming-caret) {");
+  expect(finalBlock).toMatch(/margin-bottom:\s*0/);
+  expect(finalBlock).not.toMatch(/display:\s*inline/);
+  expect(paragraph).toMatch(/display:\s*inline/);
 });
 
 test("normal white text on user bubbles and filled Settings actions meets WCAG AA", () => {
