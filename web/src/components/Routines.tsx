@@ -4,9 +4,10 @@ import { createRoutine, deleteRoutine, listRoutines, type Routine } from "../api
 
 export interface RoutinesProps {
   botId: string;
+  refreshKey?: number;
 }
 
-export function Routines({ botId }: RoutinesProps) {
+export function Routines({ botId, refreshKey = 0 }: RoutinesProps) {
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [prompt, setPrompt] = useState("");
   const [intervalMin, setIntervalMin] = useState(60);
@@ -15,7 +16,7 @@ export function Routines({ botId }: RoutinesProps) {
     void listRoutines(botId).then(setRoutines);
   }
 
-  useEffect(refresh, [botId]);
+  useEffect(refresh, [botId, refreshKey]);
 
   async function add(): Promise<void> {
     if (!prompt.trim()) return;

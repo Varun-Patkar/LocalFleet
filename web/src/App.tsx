@@ -135,6 +135,9 @@ export function App() {
   const activeBotData = bots.find((b) => b.id === activeBot);
   const activeName = activeBotData?.name;
   const botEvents = activeBot ? threads[activeBot] ?? [] : [];
+  const routineRevision = botEvents.filter(
+    (event) => event.type === "routine.proposal.resolved" && event.proposal.status === "approved",
+  ).length;
   const avatarState = activeBotData
     ? deriveBotVisualState(botEvents, true, activeBotData.unread)
     : "idle";
@@ -201,6 +204,7 @@ export function App() {
           titleBarOverlay={titleBarOverlay}
           onCloseDrawer={isNarrow ? closeRail : undefined}
           drawerOpen={railOpen}
+          routineRevision={routineRevision}
         />
       )}
 

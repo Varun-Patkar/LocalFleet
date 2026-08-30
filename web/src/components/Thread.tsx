@@ -1,8 +1,9 @@
-import type { RuntimeEvent } from "@localfleet/shared";
+import type { RoutineProposalEventDetails, RuntimeEvent } from "@localfleet/shared";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { respondToRequest } from "../api.ts";
+import { decideRoutineProposal, respondToRequest } from "../api.ts";
 import { PermissionCard, type PermissionRequest } from "./PermissionCard.tsx";
+import { RoutineProposalCard } from "./RoutineProposalCard.tsx";
 
 export interface ThreadProps {
   botId: string;
@@ -25,7 +26,8 @@ type Row =
   | { kind: "user"; id: string; text: string }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "tool"; id: string; title: string }
-  | { kind: "request"; id: string; req: PermissionRequest };
+  | { kind: "request"; id: string; req: PermissionRequest }
+  | { kind: "proposal"; id: string; proposal: RoutineProposalEventDetails };
 
 // Fold the canonical event stream into ordered rows, accumulating
 // assistant_text deltas into the current assistant bubble. `streamingRowId`
@@ -40,9 +42,14 @@ export function toRows(events: RuntimeEvent[]): {
   let turnOpen = false;
   let assistantContentSeen = false;
   const resolved = new Set<string>();
+  const latestProposals = new Map<string, RoutineProposalEventDetails>();
+  const renderedProposals = new Set<string>();
 
   for (const e of events) {
     if (e.type === "request.resolved" && e.requestId) resolved.add(e.requestId);
+    if (e.type === "routine.proposed" || e.type === "routine.proposal.resolved") {
+      latestProposals.set(e.proposal.id, e.proposal);
+    }
   }
 
   for (const e of events) {
@@ -78,6 +85,18 @@ export function toRows(events: RuntimeEvent[]): {
               summary: e.summary,
               choices: e.choices,
             },
+          });
+        }
+        break;
+      case "routine.proposed":
+      case "routine.proposal.resolved":
+        if (!renderedProposals.has(e.proposal.id)) {
+          current = null;
+          renderedProposals.add(e.proposal.id);
+          rows.push({
+            kind: "proposal",
+            id: e.proposal.id,
+            proposal: latestProposals.get(e.proposal.id) ?? e.proposal,
           });
         }
         break;
@@ -130,6 +149,14 @@ export function Thread({ botId, events }: ThreadProps) {
             req={row.req}
             onDecide={(requestId, decision) => {
               void respondToRequest(botId, requestId, decision);
+            }}
+          />
+        ) : row.kind === "proposal" ? (
+          <RoutineProposalCard
+            key={`${row.id}-${i}`}
+            proposal={row.proposal}
+            onDecide={async (decision) => {
+              await decideRoutineProposal(botId, row.proposal.id, decision);
             }}
           />
         ) : (

@@ -61,6 +61,48 @@ test("renders user text as its own bubble row", () => {
   expect(screen.getByText("hi").closest(".bubble-row")).toHaveClass("user");
 });
 
+test("folds proposal and resolution events into one historical card with final status", () => {
+  const pending = {
+    id: "proposal-1",
+    botId: "b1",
+    operation: "update" as const,
+    targetRoutineId: "routine-1",
+    prompt: "Review current alerts",
+    intervalMs: 300_000,
+    reason: "Catch regressions",
+    status: "pending" as const,
+    createdAt: "2026-08-30T10:00:00.000Z",
+  };
+  render(
+    <Thread
+      botId="b1"
+      events={[
+        {
+          ...base,
+          eventId: "proposal-event",
+          type: "routine.proposed",
+          proposal: pending,
+        },
+        {
+          ...base,
+          eventId: "resolved-event",
+          createdAt: "2026-08-30T10:01:00.000Z",
+          type: "routine.proposal.resolved",
+          proposal: {
+            ...pending,
+            status: "approved",
+            decidedAt: "2026-08-30T10:01:00.000Z",
+          },
+        },
+      ]}
+    />,
+  );
+
+  expect(screen.getAllByRole("heading", { name: "Update routine" })).toHaveLength(1);
+  expect(screen.getByText("Approved")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+});
+
 test("renders assistant GitHub-flavored Markdown as semantic content with safe absolute links", () => {
   render(
     <Thread

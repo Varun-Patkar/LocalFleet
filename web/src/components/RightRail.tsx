@@ -9,6 +9,7 @@ export interface RightRailProps {
   titleBarOverlay?: boolean;
   onCloseDrawer?: () => void;
   drawerOpen?: boolean;
+  routineRevision?: number;
 }
 
 const TABS = [
@@ -18,7 +19,14 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"];
 
-export function RightRail({ botId, computerApi, titleBarOverlay, onCloseDrawer, drawerOpen }: RightRailProps) {
+export function RightRail({
+  botId,
+  computerApi,
+  titleBarOverlay,
+  onCloseDrawer,
+  drawerOpen,
+  routineRevision = 0,
+}: RightRailProps) {
   const [tab, setTab] = useState<TabId>("computer");
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
@@ -89,7 +97,7 @@ export function RightRail({ botId, computerApi, titleBarOverlay, onCloseDrawer, 
         {tab === "computer" ? (
           <ComputerPanel botId={botId} api={computerApi} />
         ) : (
-          <Routines botId={botId} />
+          <Routines botId={botId} refreshKey={routineRevision} />
         )}
       </div>
     </aside>

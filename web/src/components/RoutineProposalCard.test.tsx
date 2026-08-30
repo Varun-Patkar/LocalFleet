@@ -1,0 +1,60 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { RoutineProposalEventDetails } from "@localfleet/shared";
+import { RoutineProposalCard } from "./RoutineProposalCard.tsx";
+
+const proposal: RoutineProposalEventDetails = {
+  id: "proposal-1",
+  botId: "bot-1",
+  operation: "create",
+  prompt: "Review current alerts",
+  intervalMs: 90 * 60_000,
+  reason: "Catch regressions early",
+  status: "pending",
+  createdAt: "2026-08-30T10:00:00.000Z",
+};
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+test("shows proposal details and disables both decisions while approval is pending", async () => {
+  let resolveDecision!: () => void;
+  const onDecide = vi.fn(() => new Promise<void>((resolve) => { resolveDecision = resolve; }));
+  render(<RoutineProposalCard proposal={proposal} onDecide={onDecide} />);
+
+  expect(screen.getByRole("heading", { name: "Create routine" })).toBeInTheDocument();
+  expect(screen.getByText("Review current alerts")).toBeInTheDocument();
+  expect(screen.getByText("Every 1 hour 30 minutes")).toBeInTheDocument();
+  expect(screen.getByText("Catch regressions early")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  expect(onDecide).toHaveBeenCalledWith("approve");
+  expect(screen.getByRole("button", { name: "Approving…" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+  resolveDecision();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+});
+
+test("keeps a pending proposal actionable and shows an inline API error", async () => {
+  const onDecide = vi.fn().mockRejectedValue(new Error("409 proposal already approved"));
+  render(<RoutineProposalCard proposal={proposal} onDecide={onDecide} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("409 proposal already approved");
+  expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+});
+
+test.each([
+  ["approved", "Approved"],
+  ["rejected", "Rejected"],
+] as const)("renders final %s status without decision buttons", (status, label) => {
+  render(<RoutineProposalCard proposal={{ ...proposal, status }} onDecide={vi.fn()} />);
+
+  expect(screen.getByText(label)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+});

@@ -1,5 +1,5 @@
 import { test, expect, vi } from "vitest";
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
 import { RightRail } from "./RightRail.tsx";
 
 vi.stubGlobal(
@@ -113,4 +113,18 @@ test("drawer close control appears only when a close handler is given", () => {
   rerender(<RightRail botId="b1" computerApi={computerApi} onCloseDrawer={onCloseDrawer} />);
   fireEvent.click(screen.getByRole("button", { name: /close panel/i }));
   expect(onCloseDrawer).toHaveBeenCalled();
+});
+
+test("an approved proposal resolution refreshes the mounted routines panel", async () => {
+  const fetchMock = vi.mocked(fetch);
+  fetchMock.mockClear();
+  const { rerender } = render(
+    <RightRail botId="b1" computerApi={computerApi} routineRevision={0} />,
+  );
+  await act(async () => { fireEvent.click(screen.getByRole("tab", { name: /routines/i })); });
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+  rerender(<RightRail botId="b1" computerApi={computerApi} routineRevision={1} />);
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 });
